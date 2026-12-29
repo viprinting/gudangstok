@@ -52,9 +52,9 @@
       title: "Scan Serah-Terima",
       shortLabel: "Scan QR",
       icon: "qr",
-      roles: ["staf", "kepala_gudang", "owner"],
+      roles: ["staf", "owner"],
       public: false,
-      mobileRoles: ["staf", "kepala_gudang", "owner"],
+      mobileRoles: ["staf", "owner"],
       stageHint: "Tahap 8"
     },
     {
