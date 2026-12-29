@@ -120,63 +120,148 @@
       if (state.confirming) return;
 
       state.codeInput = tokenAtauKode;
-      UI.confirmModal({
-        title: "Konfirmasi Terima Barang?",
-        message: "Sistem akan memvalidasi kode serah-terima, mengurangi stok secara atomik, dan menerbitkan bukti PDF.",
-        confirmText: "Konfirmasi & Terbitkan PDF"
-      }).then(function (yes) {
-        if (!yes) return;
-        state.confirming = true;
-        state.doneResult = null;
-        render();
+      state.confirming = true;
+      state.doneResult = null;
+      render();
 
-        Supa.getClient()
-          .rpc("rpc_konfirmasi_terima_qr", {
-            p_token_atau_kode: tokenAtauKode
-          })
-          .then(function (rpcRes) {
-            if (rpcRes.error) {
-              state.confirming = false;
-              UI.toast("Verifikasi kode gagal: " + rpcRes.error.message, "error", 6000);
-              render();
-              return;
-            }
-            const row = unwrapRpcRow(rpcRes.data) || {};
-            const trxId = row.transaksi_id;
-            const noBukti = row.nomor_bukti || "-";
-            const buktiHash = row.bukti_hash || "";
+      Supa.getClient()
+        .rpc("rpc_konfirmasi_terima_qr", {
+          p_token_atau_kode: tokenAtauKode
+        })
+        .then(function (rpcRes) {
+          if (rpcRes.error) {
+            state.confirming = false;
+            UI.toast("Verifikasi kode gagal: " + rpcRes.error.message, "error", 6000);
+            render();
+            return;
+          }
+          const row = unwrapRpcRow(rpcRes.data) || {};
+          const trxId = row.transaksi_id;
+          const noBukti = row.nomor_bukti || "-";
+          const buktiHash = row.bukti_hash || "";
 
-            if (!trxId) {
-              state.confirming = false;
-              UI.toast("Konfirmasi berhasil tetapi transaksi_id tidak dikembalikan server.", "warning", 5000);
-              loadReadyList();
-              return;
-            }
+          if (!trxId) {
+            state.confirming = false;
+            UI.toast("Konfirmasi berhasil tetapi transaksi_id tidak dikembalikan server.", "warning", 5000);
+            loadReadyList();
+            return;
+          }
 
-            return runFinalize(trxId).then(function (pdfRes) {
-              state.confirming = false;
-              state.previewTrx = null;
-              state.previewItems = [];
-              state.codeInput = "";
-              state.doneResult = {
-                transaksi_id: trxId,
-                nomor_bukti: noBukti,
-                bukti_hash: buktiHash,
-                pdf_ok: pdfRes.ok,
-                pdf_error: pdfRes.ok ? null : (pdfRes.error || "Gagal menerbitkan PDF."),
-                status_ttd: (pdfRes.data && pdfRes.data.status_ttd) || null,
-                signed_url: (pdfRes.data && pdfRes.data.signed_url) || null
+          return runFinalize(trxId)
+            .catch(function (err) {
+              return {
+                ok: false,
+                error: (err && err.message) || "Koneksi terputus saat menerbitkan PDF.",
+                data: null
               };
-              if (pdfRes.ok) {
-                UI.toast("Serah-terima " + noBukti + " selesai & bukti PDF terbit!", "success", 4200);
-              } else {
-                UI.toast("Serah-terima selesai, tetapi PDF gagal: " + state.doneResult.pdf_error, "warning", 5500);
+            })
+            .then(function (pdfRes) {
+              const pdfData = pdfRes && pdfRes.data ? pdfRes.data : {};
+              const statusTtd = pdfData.status_ttd || null;
+              const pdfGagal = !pdfRes.ok || statusTtd === "GAGAL_TTD";
+
+              if (!pdfGagal) {
+                state.confirming = false;
+                state.previewTrx = null;
+                state.previewItems = [];
+                state.codeInput = "";
+                state.doneResult = {
+                  cancelled: false,
+                  cancel_ok: false,
+                  transaksi_id: trxId,
+                  nomor_bukti: noBukti,
+                  bukti_hash: buktiHash,
+                  pdf_ok: true,
+                  pdf_error: null,
+                  cancel_error: null,
+                  status_ttd: statusTtd,
+                  signed_url: pdfData.signed_url || null
+                };
+                if (statusTtd === "MENUNGGU_TTD_PSRE") {
+                  UI.toast("Serah-terima " + noBukti + " selesai; PDF menunggu konfirmasi PSrE.", "info", 4800);
+                } else {
+                  UI.toast("Serah-terima " + noBukti + " selesai & bukti PDF terbit!", "success", 4200);
+                }
+                loadReadyList();
+                return;
               }
-              loadReadyList();
+
+              const pdfErrMsg =
+                (pdfRes && pdfRes.error) ||
+                pdfData.error ||
+                pdfData.message ||
+                "Gagal menerbitkan PDF.";
+
+              return Supa.getClient()
+                .rpc("rpc_batalkan_serah_terima_gagal_pdf", {
+                  p_transaksi_id: trxId,
+                  p_alasan: pdfErrMsg
+                })
+                .then(function (cancelRes) {
+                  state.confirming = false;
+                  state.previewTrx = null;
+                  state.previewItems = [];
+                  state.codeInput = "";
+                  if (!cancelRes.error) {
+                    state.doneResult = {
+                      cancelled: true,
+                      cancel_ok: true,
+                      transaksi_id: trxId,
+                      nomor_bukti: noBukti,
+                      bukti_hash: buktiHash,
+                      pdf_ok: false,
+                      pdf_error: pdfErrMsg,
+                      cancel_error: null,
+                      status_ttd: "GAGAL_TTD",
+                      signed_url: null
+                    };
+                    UI.toast("PDF gagal terbit. Stok dikembalikan & " + noBukti + " kembali ke Menunggu Terima. Minta Kepala Gudang perpanjang/buat QR baru.", "error", 7000);
+                  } else {
+                    state.doneResult = {
+                      cancelled: false,
+                      cancel_ok: false,
+                      transaksi_id: trxId,
+                      nomor_bukti: noBukti,
+                      bukti_hash: buktiHash,
+                      pdf_ok: false,
+                      pdf_error: pdfErrMsg,
+                      cancel_error: cancelRes.error.message,
+                      status_ttd: statusTtd,
+                      signed_url: null
+                    };
+                    UI.toast("PDF gagal & pengembalian ke Menunggu Terima gagal: " + cancelRes.error.message, "error", 7000);
+                  }
+                  loadReadyList();
+                })
+                .catch(function (cErr) {
+                  state.confirming = false;
+                  state.previewTrx = null;
+                  state.previewItems = [];
+                  state.codeInput = "";
+                  state.doneResult = {
+                    cancelled: false,
+                    cancel_ok: false,
+                    transaksi_id: trxId,
+                    nomor_bukti: noBukti,
+                    bukti_hash: buktiHash,
+                    pdf_ok: false,
+                    pdf_error: pdfErrMsg,
+                    cancel_error: (cErr && cErr.message) || "Koneksi gagal saat membatalkan serah-terima.",
+                    status_ttd: statusTtd,
+                    signed_url: null
+                  };
+                  UI.toast("PDF gagal & pembatalan otomatis tidak terjangkau.", "error", 7000);
+                  loadReadyList();
+                });
             });
-          });
-      });
+        })
+        .catch(function (err) {
+          state.confirming = false;
+          UI.toast("Gagal memproses serah-terima: " + ((err && err.message) || "Koneksi bermasalah."), "error", 6000);
+          render();
+        });
     }
+
 
     function toggleCamera() {
       if (state.scanning) {
@@ -211,7 +296,7 @@
               state.scanning = false;
               state.codeInput = String(decodedText || "").trim();
               render();
-              UI.toast("QR terbaca, periksa lalu konfirmasi.", "success", 2500);
+              UI.toast("QR terbaca, memproses serah-terima & menerbitkan PDF...", "info", 3000);
               confirmByTokenOrCode(state.codeInput);
             });
           },
@@ -230,23 +315,38 @@
       container.innerHTML =
         '<div id="st-root">' +
           (dr
-            ? '<div class="card" style="border-color:var(--emerald-500);background:var(--emerald-50);margin-bottom:14px;">' +
-                '<div class="flex items-center justify-between flex-wrap gap-2">' +
-                  '<div>' +
-                    '<div style="font-weight:800;color:var(--emerald-900);">Serah-Terima Selesai</div>' +
-                    '<div class="mono" style="font-size:13px;">No. Bukti: <strong>' + UI.escapeHtml(dr.nomor_bukti) + '</strong></div>' +
-                    (dr.bukti_hash ? '<div class="mono text-sm" style="color:var(--slate-600);">Hash Ledger: ' + UI.escapeHtml(UI.shortenHex(dr.bukti_hash, 10, 8)) + '</div>' : '') +
-                    (dr.pdf_ok
-                      ? '<div class="text-sm mt-2" style="color:var(--emerald-800);">Bukti PDF: <strong>' + UI.escapeHtml(dr.status_ttd || "SIGNED") + '</strong></div>'
-                      : '<div class="text-sm mt-2" style="color:var(--rose-text);">Finalisasi PDF gagal: ' + UI.escapeHtml(dr.pdf_error || "-") + '</div>') +
-                  '</div>' +
-                  '<div class="flex flex-wrap gap-2">' +
-                    (dr.signed_url ? '<a class="btn btn-primary btn-sm" href="' + UI.escapeHtml(dr.signed_url) + '" target="_blank" rel="noopener">Unduh PDF</a>' : '') +
-                    (!dr.pdf_ok ? '<button type="button" class="btn btn-primary btn-sm" id="st-retry-pdf">Ulangi PDF</button>' : '') +
-                    '<button type="button" class="btn btn-outline btn-sm" id="st-go-arsip">Buka Arsip</button>' +
-                  '</div>' +
-                '</div>' +
-              '</div>'
+            ? (dr.cancelled
+                ? '<div class="card" style="border-color:var(--rose-border);background:var(--rose-bg);margin-bottom:14px;">' +
+                    '<div class="flex items-center justify-between flex-wrap gap-2">' +
+                      '<div>' +
+                        '<div style="font-weight:800;color:var(--rose-text);">Dikembalikan ke Menunggu Terima</div>' +
+                        '<div class="mono" style="font-size:13px;">No. Bukti: <strong>' + UI.escapeHtml(dr.nomor_bukti) + '</strong></div>' +
+                        '<div class="text-sm mt-2" style="color:var(--rose-text);">PDF gagal terbit: ' + UI.escapeHtml(dr.pdf_error || "-") + '</div>' +
+                        '<div class="text-sm mt-1" style="color:var(--slate-700);">Stok telah dikembalikan otomatis dan dicatat ke buku besar mutasi. Tidak perlu pengajuan ulang - minta Kepala Gudang membuat/memperpanjang QR baru di menu Siapkan / Packing.</div>' +
+                      '</div>' +
+                      '<div class="flex flex-wrap gap-2">' +
+                        '<button type="button" class="btn btn-outline btn-sm" id="st-go-arsip">Buka Arsip</button>' +
+                      '</div>' +
+                    '</div>' +
+                  '</div>'
+                : '<div class="card" style="border-color:' + (dr.pdf_ok ? 'var(--emerald-500)' : 'var(--amber-border, #f59e0b)') + ';background:' + (dr.pdf_ok ? 'var(--emerald-50)' : 'var(--amber-bg, #fffbeb)') + ';margin-bottom:14px;">' +
+                    '<div class="flex items-center justify-between flex-wrap gap-2">' +
+                      '<div>' +
+                        '<div style="font-weight:800;color:' + (dr.pdf_ok ? 'var(--emerald-900)' : '#92400e') + ';">' + (dr.pdf_ok ? 'Serah-Terima Selesai' : 'Perlu Pemeriksaan (PDF / Pembatalan)') + '</div>' +
+                        '<div class="mono" style="font-size:13px;">No. Bukti: <strong>' + UI.escapeHtml(dr.nomor_bukti) + '</strong></div>' +
+                        (dr.bukti_hash ? '<div class="mono text-sm" style="color:var(--slate-600);">Hash Ledger: ' + UI.escapeHtml(UI.shortenHex(dr.bukti_hash, 10, 8)) + '</div>' : '') +
+                        (dr.pdf_ok
+                          ? '<div class="text-sm mt-2" style="color:var(--emerald-800);">Bukti PDF: <strong>' + UI.escapeHtml(dr.status_ttd || "SIGNED") + '</strong></div>'
+                          : '<div class="text-sm mt-2" style="color:var(--rose-text);">Finalisasi PDF gagal: ' + UI.escapeHtml(dr.pdf_error || "-") + '</div>' +
+                            (dr.cancel_error ? '<div class="text-sm mt-1" style="color:#92400e;">Pengembalian status otomatis gagal: ' + UI.escapeHtml(dr.cancel_error) + '</div>' : '')) +
+                      '</div>' +
+                      '<div class="flex flex-wrap gap-2">' +
+                        (dr.signed_url ? '<a class="btn btn-primary btn-sm" href="' + UI.escapeHtml(dr.signed_url) + '" target="_blank" rel="noopener">Unduh PDF</a>' : '') +
+                        (!dr.pdf_ok ? '<button type="button" class="btn btn-primary btn-sm" id="st-retry-pdf">Ulangi PDF</button>' : '') +
+                        '<button type="button" class="btn btn-outline btn-sm" id="st-go-arsip">Buka Arsip</button>' +
+                      '</div>' +
+                    '</div>' +
+                  '</div>')
             : '') +
           '<div class="card">' +
             '<div class="card-header">' +
