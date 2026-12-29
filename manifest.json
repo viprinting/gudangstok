@@ -1,0 +1,20 @@
+{
+  "name": "Gudang Stok BLIMI",
+  "short_name": "StokBLIMI",
+  "description": "Manajemen stok gudang, serah-terima barcode/QR, dan verifikasi bukti PDF bertanda tangan digital.",
+  "start_url": "./#/dashboard",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ECFDF5",
+  "theme_color": "#059669",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Gudang Stok BLIMI">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#065F46"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 106 L396 184 L396 328 L256 406 L116 328 L116 184 Z"/>
+    <path d="M116 184 L256 262 L396 184"/>
+    <path d="M256 262 L256 406"/>
+  </g>
+  <circle cx="356" cy="348" r="76" fill="#ECFDF5" stroke="#065F46" stroke-width="18"/>
+  <path d="M322 348 L346 372 L392 324" fill="none" stroke="#059669" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
