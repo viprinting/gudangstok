@@ -152,18 +152,50 @@
   function toast(message, type, durationMs) {
     const container = document.getElementById("toast-container");
     if (!container) return;
+
+    const msgText = String(message == null ? "" : message);
+    const toastType = type ? String(type) : "";
+    const duration = typeof durationMs === "number" && durationMs > 0 ? durationMs : 3500;
+
+    // Bersihkan toast lama agar tidak pernah menumpuk (maksimal 1 toast aktif)
+    const existing = container.querySelectorAll(".toast");
+    for (let i = 0; i < existing.length; i++) {
+      const oldEl = existing[i];
+      if (oldEl._toastTimer) {
+        clearTimeout(oldEl._toastTimer);
+        oldEl._toastTimer = null;
+      }
+      if (oldEl.parentNode) oldEl.parentNode.removeChild(oldEl);
+    }
+
     const el = document.createElement("div");
-    el.className = "toast" + (type ? " " + escapeHtml(type) : "");
-    el.innerHTML =
-      "<span>" + escapeHtml(message) + "</span>" +
-      '<button type="button" style="border:0;background:transparent;color:#fff;cursor:pointer;font-weight:700;padding:0 4px;" aria-label="Tutup">x</button>';
-    const closeBtn = el.querySelector("button");
-    const remove = function () {
+    el.className = "toast" + (toastType ? " " + escapeHtml(toastType) : "");
+    el.setAttribute("role", toastType === "error" ? "alert" : "status");
+
+    const textSpan = document.createElement("span");
+    textSpan.textContent = msgText;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "toast-close";
+    closeBtn.setAttribute("aria-label", "Tutup notifikasi");
+    closeBtn.textContent = "\u00d7";
+
+    const dismiss = function () {
+      if (el._toastTimer) {
+        clearTimeout(el._toastTimer);
+        el._toastTimer = null;
+      }
       if (el.parentNode) el.parentNode.removeChild(el);
     };
-    closeBtn.addEventListener("click", remove);
+
+    closeBtn.addEventListener("click", dismiss);
+
+    el.appendChild(textSpan);
+    el.appendChild(closeBtn);
     container.appendChild(el);
-    setTimeout(remove, durationMs || 3800);
+
+    el._toastTimer = setTimeout(dismiss, duration);
   }
 
   function confirmModal(opts) {
