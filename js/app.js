@@ -225,8 +225,9 @@
           '<div id="login-error-box" class="alert-banner danger hidden" style="margin-bottom:14px;"></div>' +
           '<form id="form-login" novalidate>' +
             '<div class="form-group">' +
-              '<label class="form-label" for="login-email">Email Akun</label>' +
-              '<input id="login-email" class="form-control" type="email" autocomplete="username" placeholder="nama@domain.com" required>' +
+              '<label class="form-label" for="login-email">Nomor WA Akun</label>' +
+              '<input id="login-email" class="form-control" type="text" inputmode="text" autocomplete="username" placeholder="Contoh: 081234567890 (atau email lama)" required>' +
+              '<div class="form-hint mt-1 mb-0">Bisa ketik 08xx atau 628xx. Akun lama yang belum pindah masih bisa masuk pakai email.</div>' +
             "</div>" +
             '<div class="form-group">' +
               '<label class="form-label" for="login-password">Password</label>' +
@@ -244,7 +245,7 @@
               UI.icon("shield") + "<span>Cek Keaslian Bukti PDF (Publik)</span>" +
             "</a>" +
           "</div>" +
-          '<p class="form-hint mt-3 mb-0" style="text-align:center;">Akun staf/kepala gudang yang masih placeholder tanpa email perlu dilengkapi email &amp; password di Supabase Authentication &gt; Users sebelum login.</p>' +
+          '<p class="form-hint mt-3 mb-0" style="text-align:center;">Tambah akun baru, ubah email lama ke Nomor WA, dan reset password dikelola dari menu Profil &amp; Akun.</p>' +
         "</div>" +
       "</div>";
 

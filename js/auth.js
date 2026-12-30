@@ -1,4 +1,4 @@
-/* Autentikasi & Profil Aktif gudang_profil */
+/* Autentikasi & Profil Aktif gudang_profil (Mendukung Login Nomor WA & Email Lama) */
 (function () {
   "use strict";
 
@@ -18,6 +18,60 @@
 
   const listeners = [];
   let subscriptionBound = false;
+
+  function getWaEmailDomain() {
+    const cfg = window.GUDANG_CONFIG || {};
+    const raw = String(cfg.WA_EMAIL_DOMAIN || "blimi.internal").trim().toLowerCase();
+    return raw.replace(/^@+/, "") || "blimi.internal";
+  }
+
+  function normalizeWaNumber(raw) {
+    const text = String(raw || "").trim();
+    if (!text || text.indexOf("@") !== -1) return "";
+    let digits = text.replace(/[^0-9]/g, "");
+    if (!digits) return "";
+    if (digits.indexOf("0") === 0) {
+      digits = "62" + digits.slice(1);
+    } else if (digits.indexOf("8") === 0) {
+      digits = "62" + digits;
+    }
+    if (!/^62[0-9]{8,14}$/.test(digits)) return "";
+    return digits;
+  }
+
+  function formatWaDisplay(raw) {
+    const norm = normalizeWaNumber(raw);
+    if (!norm) return String(raw || "").trim();
+    if (norm.indexOf("62") === 0) return "0" + norm.slice(2);
+    return norm;
+  }
+
+  function toAuthEmailFromIdentifier(identifier) {
+    const clean = String(identifier || "").trim();
+    if (!clean) {
+      return { ok: false, error: "Nomor WA (atau email lama) wajib diisi." };
+    }
+    if (clean.indexOf("@") !== -1) {
+      const lowerEmail = clean.toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lowerEmail)) {
+        return { ok: false, error: "Format email tidak valid." };
+      }
+      return { ok: true, mode: "email", email: lowerEmail, no_wa: null };
+    }
+    const wa = normalizeWaNumber(clean);
+    if (!wa) {
+      return {
+        ok: false,
+        error: "Format Nomor WA tidak valid. Gunakan awalan 08xx atau 628xx (10-16 digit)."
+      };
+    }
+    return {
+      ok: true,
+      mode: "wa",
+      email: wa + "@" + getWaEmailDomain(),
+      no_wa: wa
+    };
+  }
 
   function notify() {
     for (let i = 0; i < listeners.length; i++) {
@@ -46,7 +100,7 @@
           return { ok: false, profile: null, error: "Akun belum terdaftar pada tabel public.gudang_profil." };
         }
         if (res.data.aktif !== true) {
-          return { ok: false, profile: null, error: "Akun gudang ini berstatus nonaktif. Hubungi Owner." };
+          return { ok: false, profile: null, error: "Akun gudang ini berstatus nonaktif. Hubungi Owner / Kepala Gudang." };
         }
         if (["staf", "kepala_gudang", "owner"].indexOf(res.data.role) === -1) {
           return { ok: false, profile: null, error: "Peran akun tidak valid." };
@@ -114,26 +168,30 @@
     });
   }
 
-  function signIn(email, password) {
+  function signIn(identifier, password) {
     if (!window.GudangSupa.isConfigured()) {
       return Promise.resolve({
         ok: false,
         error: "SUPABASE_ANON_KEY belum diisi pada js/config.js."
       });
     }
-    const cleanEmail = String(email || "").trim().toLowerCase();
+    const resolved = toAuthEmailFromIdentifier(identifier);
+    if (!resolved.ok) {
+      return Promise.resolve({ ok: false, error: resolved.error });
+    }
     const cleanPass = String(password || "");
-    if (!cleanEmail || !cleanPass) {
-      return Promise.resolve({ ok: false, error: "Email dan password wajib diisi." });
+    if (!cleanPass) {
+      return Promise.resolve({ ok: false, error: "Password wajib diisi." });
     }
 
     const client = window.GudangSupa.getClient();
-    return client.auth.signInWithPassword({ email: cleanEmail, password: cleanPass }).then(function (res) {
+    return client.auth.signInWithPassword({ email: resolved.email, password: cleanPass }).then(function (res) {
       if (res.error || !res.data || !res.data.session) {
-        return {
-          ok: false,
-          error: (res.error && res.error.message) || "Login gagal. Periksa email dan password Anda."
-        };
+        const rawMsg = (res.error && res.error.message) ? String(res.error.message) : "";
+        const friendly = /invalid login credentials/i.test(rawMsg)
+          ? "Nomor WA / email atau password tidak sesuai."
+          : (rawMsg || "Login gagal. Periksa Nomor WA / email dan password Anda.");
+        return { ok: false, error: friendly };
       }
 
       const session = res.data.session;
@@ -207,6 +265,10 @@
 
   window.GudangAuth = {
     ROLE_LABELS: ROLE_LABELS,
+    getWaEmailDomain: getWaEmailDomain,
+    normalizeWaNumber: normalizeWaNumber,
+    formatWaDisplay: formatWaDisplay,
+    toAuthEmailFromIdentifier: toAuthEmailFromIdentifier,
     init: init,
     signIn: signIn,
     signOut: signOut,

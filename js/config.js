@@ -4,7 +4,8 @@ window.GUDANG_CONFIG = Object.freeze({
   APP_SHORT_NAME: "StokBLIMI",
   DEFAULT_CABANG: "blimi",
   TIMEZONE: "Asia/Makassar",
-  SW_CACHE_VERSION: "v1",
+  WA_EMAIL_DOMAIN: "blimi.internal",
+  SW_CACHE_VERSION: "v2",
   SUPABASE_PROJECT_REF: "kpnknwizyzdyefrpwyjh",
   SUPABASE_URL: "https://kpnknwizyzdyefrpwyjh.supabase.co",
   // Tempel Publishable / Anon Key dari Dashboard Supabase > Project Settings > API Keys
