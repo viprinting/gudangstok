@@ -402,7 +402,7 @@
 
   function parseNum(val) {
     if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
-    const cleaned = String(val === null || val === undefined ? "" : val).trim().replace(",", ".");
+    const cleaned = String(val === null || val === undefined ? "" : val).trim().replace(/,/g, ".");
     if (cleaned === "") return NaN;
     const n = Number(cleaned);
     return Number.isFinite(n) ? n : NaN;
@@ -412,6 +412,21 @@
     if (!data) return null;
     if (Array.isArray(data)) return data.length > 0 ? data[0] : null;
     return data;
+  }
+
+  function getItemShortage(it) {
+    const diminta = Number((it && it.qty_diminta) || 0);
+    const stok = Number((it && it.stok_saat_ini) || 0);
+    const qf = parseNum(it ? it.qty_fisik : "");
+    const target = Number.isFinite(qf) && qf > 0 ? Math.max(diminta, qf) : diminta;
+    const kurang = Math.max(0, Math.round((target - stok) * 10000) / 10000);
+    return {
+      diminta: diminta,
+      stok: stok,
+      target: target,
+      kurang: kurang,
+      isShort: stok < target
+    };
   }
 
   function formatRemaining(expiresAtIso) {
@@ -438,6 +453,7 @@
       detailLoading: false,
       durasiDetik: 300,
       submitting: false,
+      opnameSaving: false,
       readyCard: null
     };
 
@@ -474,7 +490,7 @@
         .limit(40);
 
       if (state.filter === "ALL_OPEN") {
-        q = q.in("status", ["DIAJUKAN", "SIAP_DIAMBIL", "MENUNGGU_TERIMA"]);
+        q = q.in("status", ["DIAJUKAN", "MENUNGGU_TERIMA"]);
       } else {
         q = q.eq("status", state.filter);
       }
@@ -502,6 +518,7 @@
         .select("id, barang_id, qty_diminta, qty_fisik, satuan, catatan_selisih, master_barang(sku, barcode_sku, nama_barang, stok_saat_ini)")
         .eq("transaksi_id", trx.id)
         .then(function (res) {
+          if (!state.selectedTrx || state.selectedTrx.id !== trx.id) return;
           state.detailLoading = false;
           if (res.error) {
             UI.toast("Gagal memuat detail barang: " + res.error.message, "error");
@@ -531,15 +548,21 @@
     }
 
     function generateHandoverQr() {
-      if (state.submitting || !state.selectedTrx) return;
+      if (state.submitting || state.opnameSaving || !state.selectedTrx) return;
       const itemsPayload = [];
       for (let i = 0; i < state.detailItems.length; i++) {
         const it = state.detailItems[i];
         const qf = parseNum(it.qty_fisik);
         if (!Number.isFinite(qf) || qf < 0) {
           UI.toast("Qty fisik untuk " + it.nama_barang + " harus angka >= 0.", "warning");
+          const invalidEl = container.querySelector('[data-pk-qty="' + i + '"]');
+          if (invalidEl) invalidEl.focus();
           return;
         }
+        const normalized = String(qf);
+        it.qty_fisik = normalized;
+        const inpEl = container.querySelector('[data-pk-qty="' + i + '"]');
+        if (inpEl && inpEl.value !== normalized) inpEl.value = normalized;
         itemsPayload.push({
           detail_id: it.id,
           qty_fisik: qf
@@ -547,9 +570,9 @@
       }
 
       const trx = state.selectedTrx;
-      const isExtend = trx.status === "MENUNGGU_TERIMA" || trx.status === "SIAP_DIAMBIL";
+      const isExtend = trx.status === "MENUNGGU_TERIMA";
       UI.confirmModal({
-        title: isExtend ? "Perpanjang / Buat Ulang QR?" : "Tandai Siap Diambil & Buat QR?",
+        title: isExtend ? "Perpanjang / Buat Ulang QR?" : "Simpan Qty & Buat QR?",
         message: "Transaksi " + trx.nomor_bukti + " akan diproses melalui RPC aman untuk menyimpan qty fisik dan menerbitkan QR serta kode cadangan 6 digit.",
         confirmText: isExtend ? "Perpanjang QR" : "Simpan & Buat QR"
       }).then(function (yes) {
@@ -586,17 +609,286 @@
       });
     }
 
+    function countShortItems() {
+      let cnt = 0;
+      for (let i = 0; i < state.detailItems.length; i++) {
+        if (getItemShortage(state.detailItems[i]).isShort) cnt++;
+      }
+      return cnt;
+    }
+
+    function updateRowStockStatus(idx) {
+      const it = state.detailItems[idx];
+      if (!it) return;
+      const sh = getItemShortage(it);
+
+      const cardEl = container.querySelector('[data-pk-card="' + idx + '"]');
+      if (cardEl) {
+        cardEl.style.borderColor = sh.isShort ? "var(--rose-border)" : "var(--border-soft)";
+        cardEl.style.background = sh.isShort ? "var(--rose-bg)" : "";
+      }
+
+      const stockLineEl = container.querySelector('[data-pk-stock-line="' + idx + '"]');
+      if (stockLineEl) {
+        stockLineEl.innerHTML =
+          UI.escapeHtml(it.sku) + ' | Diminta: <strong>' + UI.escapeHtml(UI.formatNumber(it.qty_diminta)) + ' ' + UI.escapeHtml(it.satuan) + '</strong> | Stok: <strong style="color:' + (sh.isShort ? 'var(--rose-text)' : 'var(--emerald-900)') + ';">' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + '</strong>';
+      }
+
+      const shortBoxEl = container.querySelector('[data-pk-short-box="' + idx + '"]');
+      if (shortBoxEl) {
+        shortBoxEl.hidden = !sh.isShort;
+        shortBoxEl.style.display = sh.isShort ? "flex" : "none";
+      }
+
+      const shortTextEl = container.querySelector('[data-pk-short-text="' + idx + '"]');
+      if (shortTextEl) {
+        shortTextEl.textContent = "Stok kurang (kurang " + UI.formatNumber(sh.kurang) + " " + it.satuan + ")";
+      }
+
+      const summaryEl = document.getElementById("pk-shortage-summary");
+      if (summaryEl) {
+        const sc = countShortItems();
+        summaryEl.textContent = " | " + sc + " stok kurang";
+        summaryEl.style.display = sc > 0 ? "inline" : "none";
+      }
+    }
+
+    function openQuickOpnameModal(idx) {
+      if (state.opnameSaving || state.submitting || !state.selectedTrx) return;
+      const canOpnameNow = Boolean(window.GudangAuth && window.GudangAuth.hasRole(["kepala_gudang", "owner"]));
+      if (!canOpnameNow) {
+        UI.toast("Hanya Kepala Gudang atau Owner yang dapat melakukan stok awal / opname.", "warning");
+        return;
+      }
+      const item = state.detailItems[idx];
+      if (!item) return;
+      const root = document.getElementById("modal-root");
+      if (!root) return;
+
+      const trx = state.selectedTrx;
+      const sh = getItemShortage(item);
+      const currentStock = Number(item.stok_saat_ini || 0);
+      const suggestedStock = Math.max(0, sh.target);
+      let saving = false;
+
+      root.hidden = false;
+      root.innerHTML =
+        '<div class="modal-card" role="dialog" aria-modal="true" style="max-width:430px;text-align:left;">' +
+          '<h3 class="modal-title" style="margin-bottom:4px;">Stok Awal / Opname Cepat</h3>' +
+          '<div class="text-sm" style="color:var(--slate-600);margin-bottom:12px;">Membuat penyesuaian resmi (<strong>PENYESUAIAN / OPNAME</strong>) melalui <code>rpc_mutasi_langsung</code> tanpa keluar dari layar Packing.</div>' +
+          '<div style="background:var(--emerald-50);border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:10px 12px;margin-bottom:12px;">' +
+            '<div style="font-weight:700;color:var(--emerald-900);">' + UI.escapeHtml(item.nama_barang) + '</div>' +
+            '<div class="mono text-sm" style="color:var(--slate-600);margin-top:2px;">' + UI.escapeHtml(item.sku) + ' | PBK: ' + UI.escapeHtml(trx.nomor_bukti) + '</div>' +
+            '<div class="text-sm mt-2" style="color:var(--slate-700);">' +
+              'Stok sistem: <strong style="color:' + (sh.isShort ? 'var(--rose-text)' : 'var(--emerald-900)') + ';">' + UI.escapeHtml(UI.formatNumber(currentStock)) + ' ' + UI.escapeHtml(item.satuan) + '</strong>' +
+              ' | Kebutuhan: <strong>' + UI.escapeHtml(UI.formatNumber(sh.target)) + ' ' + UI.escapeHtml(item.satuan) + '</strong>' +
+            '</div>' +
+          '</div>' +
+          '<div style="margin-bottom:10px;">' +
+            '<label class="form-label" for="pk-opn-qty">Stok Fisik Akhir Aktual (' + UI.escapeHtml(item.satuan) + ')</label>' +
+            '<input type="text" inputmode="decimal" autocomplete="off" id="pk-opn-qty" class="form-control" value="' + UI.escapeHtml(String(suggestedStock)) + '" placeholder="Mis. 20">' +
+            '<div class="flex flex-wrap gap-2 mt-2">' +
+              '<button type="button" class="btn btn-outline btn-sm" id="pk-opn-fill-target">Isi sesuai kebutuhan (' + UI.escapeHtml(UI.formatNumber(suggestedStock)) + ')</button>' +
+            '</div>' +
+            '<div id="pk-opn-preview" class="text-sm mt-2" style="font-weight:600;color:var(--slate-700);"></div>' +
+          '</div>' +
+          '<div style="margin-bottom:10px;">' +
+            '<label class="form-label" for="pk-opn-note">Catatan Tambahan (opsional)</label>' +
+            '<input type="text" id="pk-opn-note" class="form-control" maxlength="160" placeholder="Mis. hitung fisik rak utama">' +
+          '</div>' +
+          '<div id="pk-opn-err" class="text-sm" hidden style="color:var(--rose-text);background:var(--rose-bg);border:1px solid var(--rose-border);border-radius:var(--radius-sm);padding:8px 10px;margin-bottom:10px;"></div>' +
+          '<div class="modal-actions" style="justify-content:flex-end;margin-top:14px;">' +
+            '<button type="button" class="btn btn-outline" id="pk-opn-cancel">Batal</button>' +
+            '<button type="button" class="btn btn-primary" id="pk-opn-save"><span>Simpan Stok Awal</span></button>' +
+          '</div>' +
+        '</div>';
+
+      const qtyEl = document.getElementById("pk-opn-qty");
+      const noteEl = document.getElementById("pk-opn-note");
+      const fillBtn = document.getElementById("pk-opn-fill-target");
+      const previewEl = document.getElementById("pk-opn-preview");
+      const errEl = document.getElementById("pk-opn-err");
+      const cancelBtn = document.getElementById("pk-opn-cancel");
+      const saveBtn = document.getElementById("pk-opn-save");
+
+      function updatePreview() {
+        const val = parseNum(qtyEl.value);
+        if (!Number.isFinite(val) || val < 0) {
+          previewEl.style.color = "var(--rose-text)";
+          previewEl.textContent = "Masukkan angka stok fisik >= 0.";
+          return;
+        }
+        const delta = Math.round((val - currentStock) * 10000) / 10000;
+        if (delta === 0) {
+          previewEl.style.color = "var(--slate-600)";
+          previewEl.textContent = "Sama dengan stok sistem saat ini (" + UI.formatNumber(currentStock) + " " + item.satuan + "), tidak ada perubahan.";
+          return;
+        }
+        previewEl.style.color = delta > 0 ? "var(--emerald-800)" : "var(--rose-text)";
+        previewEl.textContent =
+          "Perubahan: " + UI.formatNumber(currentStock) + " -> " + UI.formatNumber(val) +
+          " (" + (delta > 0 ? "+" : "") + UI.formatNumber(delta) + " " + item.satuan + ")";
+      }
+
+      function onKeyDown(e) {
+        if (e.key === "Escape") close(false);
+      }
+
+      function close(force) {
+        if (saving && !force) return;
+        document.removeEventListener("keydown", onKeyDown);
+        if (root.querySelector("#pk-opn-save") === saveBtn) {
+          root.onclick = null;
+          root.hidden = true;
+          root.innerHTML = "";
+        }
+      }
+
+      function setBusy(isBusy) {
+        saving = isBusy;
+        state.opnameSaving = isBusy;
+        if (saveBtn) {
+          saveBtn.disabled = isBusy;
+          saveBtn.innerHTML = isBusy
+            ? '<span class="spinner spinner-sm"></span><span>Menyimpan...</span>'
+            : '<span>Simpan Stok Awal</span>';
+        }
+        if (cancelBtn) cancelBtn.disabled = isBusy;
+        if (fillBtn) fillBtn.disabled = isBusy;
+        if (qtyEl) qtyEl.disabled = isBusy;
+        if (noteEl) noteEl.disabled = isBusy;
+      }
+
+      function doSave() {
+        if (saving) return;
+        errEl.hidden = true;
+        errEl.textContent = "";
+
+        if (!Supa.isConfigured()) {
+          errEl.textContent = "SUPABASE_ANON_KEY belum diisi pada js/config.js.";
+          errEl.hidden = false;
+          return;
+        }
+        const newStock = parseNum(qtyEl.value);
+        if (!Number.isFinite(newStock) || newStock < 0) {
+          errEl.textContent = "Stok fisik akhir harus berupa angka >= 0.";
+          errEl.hidden = false;
+          qtyEl.focus();
+          return;
+        }
+        const delta = Math.round((newStock - currentStock) * 10000) / 10000;
+        if (delta === 0) {
+          errEl.textContent = "Stok fisik akhir sama dengan stok saat ini (tidak ada perubahan).";
+          errEl.hidden = false;
+          qtyEl.focus();
+          return;
+        }
+
+        const baseCatatan = "Stok awal dari layar Packing (" + trx.nomor_bukti + ")";
+        const userNote = String(noteEl.value || "").trim();
+        const catatanHeader = userNote ? baseCatatan + " | " + userNote : baseCatatan;
+        const catatanItem = userNote ? "Stok awal dari layar Packing - " + userNote : "Stok awal dari layar Packing";
+
+        setBusy(true);
+        Supa.getClient()
+          .rpc("rpc_mutasi_langsung", {
+            p_jenis: "PENYESUAIAN",
+            p_tujuan_cabang: trx.cabang_asal || null,
+            p_catatan: catatanHeader,
+            p_items: [
+              {
+                barang_id: item.barang_id,
+                qty: newStock,
+                mode: "OPNAME",
+                catatan_selisih: catatanItem
+              }
+            ],
+            p_izin_stok_minus: false
+          })
+          .then(
+            function (rpcRes) {
+              setBusy(false);
+              if (rpcRes.error) {
+                errEl.textContent = "Gagal: " + rpcRes.error.message;
+                errEl.hidden = false;
+                UI.toast("Gagal menyimpan stok awal / opname: " + rpcRes.error.message, "error", 6000);
+                return;
+              }
+              const row = unwrapRpcRow(rpcRes.data) || {};
+              const bukti = row.nomor_bukti || "";
+              if (state.selectedTrx && state.selectedTrx.id === trx.id) {
+                state.detailItems.forEach(function (d, dIdx) {
+                  if (d.barang_id === item.barang_id) {
+                    d.stok_saat_ini = newStock;
+                    if (document.getElementById("pk-root")) {
+                      updateRowStockStatus(dIdx);
+                    }
+                  }
+                });
+              }
+              close(true);
+              UI.toast(
+                "Stok " + item.nama_barang + " diperbarui ke " + UI.formatNumber(newStock) + " " + item.satuan + (bukti ? " (" + bukti + ")" : "") + ".",
+                "success",
+                4500
+              );
+            },
+            function (err) {
+              setBusy(false);
+              const msg = (err && err.message) ? err.message : "Koneksi terputus.";
+              errEl.textContent = "Gagal: " + msg;
+              errEl.hidden = false;
+              UI.toast("Gagal menyimpan stok awal / opname: " + msg, "error", 6000);
+            }
+          );
+      }
+
+      qtyEl.addEventListener("input", updatePreview);
+      qtyEl.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          doSave();
+        }
+      });
+      noteEl.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          doSave();
+        }
+      });
+      fillBtn.addEventListener("click", function () {
+        qtyEl.value = String(suggestedStock);
+        updatePreview();
+        qtyEl.focus();
+      });
+      cancelBtn.addEventListener("click", function () { close(false); });
+      saveBtn.addEventListener("click", doSave);
+      document.addEventListener("keydown", onKeyDown);
+      root.onclick = function (e) {
+        if (e.target === root) close(false);
+      };
+
+      updatePreview();
+      setTimeout(function () {
+        if (qtyEl && document.body.contains(qtyEl)) {
+          qtyEl.focus();
+          if (typeof qtyEl.select === "function") qtyEl.select();
+        }
+      }, 0);
+    }
+
     function render() {
       const filters = [
         { k: "DIAJUKAN", label: "Diajukan" },
         { k: "MENUNGGU_TERIMA", label: "Menunggu Terima" },
-        { k: "SIAP_DIAMBIL", label: "Siap Diambil" },
         { k: "ALL_OPEN", label: "Semua Aktif" }
       ];
 
       const rc = state.readyCard;
       const qrPayload = rc ? (rc.token_mentah ? "GUDANG:TX:" + rc.token_mentah : rc.kode_cadangan) : "";
       const canScan = Boolean(window.GudangAuth && window.GudangAuth.hasRole(["staf", "owner"]));
+      const canOpname = Boolean(window.GudangAuth && window.GudangAuth.hasRole(["kepala_gudang", "owner"]));
+      const shortCount = countShortItems();
 
       container.innerHTML =
         '<div id="pk-root">' +
@@ -659,10 +951,17 @@
                   ? UI.renderLoading("Memuat rincian barang...")
                   : '<div style="display:flex;flex-direction:column;gap:10px;">' +
                       state.detailItems.map(function (it, idx) {
+                        const sh = getItemShortage(it);
                         return (
-                          '<div style="border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:12px;">' +
+                          '<div data-pk-card="' + idx + '" style="border:1px solid ' + (sh.isShort ? 'var(--rose-border)' : 'var(--border-soft)') + ';border-radius:var(--radius-sm);padding:12px;' + (sh.isShort ? 'background:var(--rose-bg);' : '') + '">' +
                             '<div style="font-weight:700;">' + UI.escapeHtml(it.nama_barang) + '</div>' +
-                            '<div class="mono text-sm" style="color:var(--slate-500);">' + UI.escapeHtml(it.sku) + ' | Diminta: <strong>' + UI.escapeHtml(UI.formatNumber(it.qty_diminta)) + ' ' + UI.escapeHtml(it.satuan) + '</strong> | Stok: ' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + '</div>' +
+                            '<div class="mono text-sm" data-pk-stock-line="' + idx + '" style="color:var(--slate-500);">' + UI.escapeHtml(it.sku) + ' | Diminta: <strong>' + UI.escapeHtml(UI.formatNumber(it.qty_diminta)) + ' ' + UI.escapeHtml(it.satuan) + '</strong> | Stok: <strong style="color:' + (sh.isShort ? 'var(--rose-text)' : 'var(--emerald-900)') + ';">' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + '</strong></div>' +
+                            '<div data-pk-short-box="' + idx + '"' + (sh.isShort ? '' : ' hidden') + ' style="margin-top:8px;padding:8px 10px;border:1px solid var(--rose-border);border-radius:var(--radius-sm);background:#fff;display:' + (sh.isShort ? 'flex' : 'none') + ';align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">' +
+                              '<div class="text-sm" data-pk-short-text="' + idx + '" style="color:var(--rose-text);font-weight:600;">Stok kurang (kurang ' + UI.escapeHtml(UI.formatNumber(sh.kurang)) + ' ' + UI.escapeHtml(it.satuan) + ')</div>' +
+                              (canOpname
+                                ? '<button type="button" class="btn btn-outline btn-sm" data-pk-opname="' + idx + '" style="border-color:var(--rose-border);color:var(--rose-text);background:#fff;">Stok Awal / Opname Cepat</button>'
+                                : '') +
+                            '</div>' +
                             '<div class="flex flex-wrap gap-2 mt-2">' +
                               '<div style="min-width:120px;max-width:200px;flex:1;">' +
                                 '<label class="form-label" style="font-size:11.5px;">Qty Fisik</label>' +
@@ -685,7 +984,7 @@
                       }).join("") +
                     '</div>' +
                     '<div class="floating-action-bar items-center justify-between flex-wrap">' +
-                      '<div style="font-size:13px;font-weight:700;color:var(--emerald-900);">' + state.detailItems.length + ' jenis barang dicek</div>' +
+                      '<div style="font-size:13px;font-weight:700;color:var(--emerald-900);">' + state.detailItems.length + ' jenis barang dicek<span id="pk-shortage-summary" class="text-sm" style="color:var(--rose-text);font-weight:700;display:' + (shortCount > 0 ? 'inline' : 'none') + ';"> | ' + shortCount + ' stok kurang</span></div>' +
                       '<button type="button" class="btn btn-primary" id="pk-btn-ready"' + (state.submitting ? ' disabled' : '') + '>' +
                         (state.submitting
                           ? '<span class="spinner spinner-sm"></span><span>Memproses RPC...</span>'
@@ -776,19 +1075,58 @@
       if (readyBtn) readyBtn.addEventListener("click", generateHandoverQr);
 
       container.querySelectorAll("[data-pk-qty]").forEach(function (inp) {
+        const idx = Number(inp.getAttribute("data-pk-qty"));
         inp.addEventListener("input", function () {
-          state.detailItems[Number(inp.getAttribute("data-pk-qty"))].qty_fisik = inp.value;
+          if (!state.detailItems[idx]) return;
+          state.detailItems[idx].qty_fisik = inp.value;
+        });
+        inp.addEventListener("blur", function () {
+          const item = state.detailItems[idx];
+          if (!item) return;
+          const raw = String(inp.value || "").trim();
+          if (raw === "") {
+            item.qty_fisik = "";
+            inp.value = "";
+            return;
+          }
+          const qf = parseNum(raw);
+          if (!Number.isFinite(qf) || qf < 0) {
+            item.qty_fisik = "";
+            inp.value = "";
+            UI.toast("Qty fisik untuk " + item.nama_barang + " harus angka >= 0.", "warning");
+            return;
+          }
+          const normalized = String(qf);
+          item.qty_fisik = normalized;
+          inp.value = normalized;
         });
       });
       container.querySelectorAll("[data-pk-filter]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           state.filter = btn.getAttribute("data-pk-filter");
+          state.selectedTrx = null;
+          state.detailItems = [];
+          state.detailLoading = false;
           loadList();
         });
       });
       container.querySelectorAll("[data-pk-open]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           selectTransaction(state.rows[Number(btn.getAttribute("data-pk-open"))]);
+        });
+      });
+      container.querySelectorAll("[data-pk-opname]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          openQuickOpnameModal(Number(btn.getAttribute("data-pk-opname")));
+        });
+      });
+      container.querySelectorAll("[data-pk-qty]").forEach(function (inp) {
+        const idx = Number(inp.getAttribute("data-pk-qty"));
+        inp.addEventListener("input", function () {
+          updateRowStockStatus(idx);
+        });
+        inp.addEventListener("blur", function () {
+          updateRowStockStatus(idx);
         });
       });
 

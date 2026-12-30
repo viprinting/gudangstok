@@ -129,7 +129,6 @@
     const key = String(status || "").toUpperCase().trim();
     const map = {
       DIAJUKAN: { cls: "badge-sky", label: "Diajukan" },
-      SIAP_DIAMBIL: { cls: "badge-amber", label: "Siap Diambil" },
       MENUNGGU_TERIMA: { cls: "badge-amber", label: "Menunggu Terima" },
       SELESAI: { cls: "badge-emerald", label: "Selesai" },
       DIBATALKAN: { cls: "badge-rose", label: "Dibatalkan" },

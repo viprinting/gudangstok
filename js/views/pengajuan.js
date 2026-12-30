@@ -599,7 +599,7 @@
     }
 
     function renderDaftarTab(mount) {
-      const filters = ["SEMUA", "DIAJUKAN", "SIAP_DIAMBIL", "MENUNGGU_TERIMA", "SELESAI", "DIBATALKAN"];
+      const filters = ["SEMUA", "DIAJUKAN", "MENUNGGU_TERIMA", "SELESAI", "DIBATALKAN"];
       mount.innerHTML =
         '<div class="card">' +
           '<div class="card-header">' +

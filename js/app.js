@@ -316,7 +316,7 @@
       "</div>" +
       '<div id="dash-kpi-grid" class="grid-kpi">' +
         '<div class="kpi-card sky"><div class="kpi-label">Diajukan</div><div class="kpi-value" id="kpi-diajukan">-</div><div class="kpi-hint">Menunggu disiapkan</div></div>' +
-        '<div class="kpi-card amber"><div class="kpi-label">Siap / Menunggu Terima</div><div class="kpi-value" id="kpi-siap">-</div><div class="kpi-hint">Proses serah-terima</div></div>' +
+        '<div class="kpi-card amber"><div class="kpi-label">Menunggu Terima</div><div class="kpi-value" id="kpi-siap">-</div><div class="kpi-hint">Proses serah-terima</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">Selesai</div><div class="kpi-value" id="kpi-selesai">-</div><div class="kpi-hint">Transaksi tertutup</div></div>' +
         '<div class="kpi-card rose"><div class="kpi-label">TTD Tertunda / Gagal</div><div class="kpi-value" id="kpi-ttd-warn">-</div><div class="kpi-hint">Perlu cek bukti digital</div></div>' +
       "</div>" +
@@ -372,7 +372,7 @@
 
       Promise.all([
         countStatus(["DIAJUKAN"]),
-        countStatus(["SIAP_DIAMBIL", "MENUNGGU_TERIMA"]),
+        countStatus(["MENUNGGU_TERIMA"]),
         countStatus(["SELESAI"]),
         countTtdWarn(),
         client

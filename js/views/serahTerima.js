@@ -6,6 +6,7 @@
   const Supa = window.GudangSupa;
 
   let activeScanner = null;
+  let activeState = null;
 
   function stopScannerQuietly() {
     if (!activeScanner) return Promise.resolve();
@@ -36,6 +37,7 @@
       confirming: false,
       doneResult: null
     };
+    activeState = state;
 
     function loadReadyList() {
       if (!Supa.isConfigured()) return;
@@ -44,7 +46,7 @@
       Supa.getClient()
         .from("transaksi_stok")
         .select("id, nomor_bukti, jenis, tujuan_cabang, status, catatan, created_at")
-        .in("status", ["SIAP_DIAMBIL", "MENUNGGU_TERIMA"])
+        .in("status", ["MENUNGGU_TERIMA"])
         .order("created_at", { ascending: false })
         .limit(20)
         .then(function (res) {
@@ -108,6 +110,7 @@
     }
 
     function confirmByTokenOrCode(rawCode) {
+      if (state.confirming) return;
       const tokenAtauKode = String(rawCode || "").trim();
       if (!tokenAtauKode) {
         UI.toast("Masukkan kode cadangan atau scan QR terlebih dahulu.", "warning");
@@ -117,7 +120,6 @@
         UI.toast("SUPABASE_ANON_KEY belum diisi pada js/config.js.", "error");
         return;
       }
-      if (state.confirming) return;
 
       state.codeInput = tokenAtauKode;
       state.confirming = true;
@@ -292,10 +294,19 @@
           { facingMode: "environment" },
           { fps: 10, qrbox: { width: 220, height: 220 } },
           function (decodedText) {
+            if (state.confirming || !activeScanner) return;
             stopScannerQuietly().then(function () {
               state.scanning = false;
+              if (state.confirming) {
+                render();
+                return;
+              }
               state.codeInput = String(decodedText || "").trim();
               render();
+              if (!state.codeInput) {
+                UI.toast("QR terbaca kosong. Coba scan ulang atau masukkan kode manual.", "warning", 3500);
+                return;
+              }
               UI.toast("QR terbaca, memproses serah-terima & menerbitkan PDF...", "info", 3000);
               confirmByTokenOrCode(state.codeInput);
             });
@@ -420,10 +431,12 @@
       codeEl.addEventListener("keydown", function (e) {
         if (e.key === "Enter") {
           e.preventDefault();
+          if (state.confirming) return;
           confirmByTokenOrCode(codeEl.value);
         }
       });
       document.getElementById("st-btn-confirm").addEventListener("click", function () {
+        if (state.confirming) return;
         confirmByTokenOrCode(codeEl.value);
       });
 
@@ -456,7 +469,12 @@
   }
 
   window.addEventListener("hashchange", function () {
-    stopScannerQuietly();
+    const targetState = activeState;
+    stopScannerQuietly().then(function () {
+      if (targetState) {
+        targetState.scanning = false;
+      }
+    });
   });
 
   if (window.GudangApp && typeof window.GudangApp.registerView === "function") {
