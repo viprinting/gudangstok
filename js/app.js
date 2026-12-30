@@ -28,6 +28,16 @@
       stageHint: "Tahap 7"
     },
     {
+      path: "/katalog",
+      title: "Katalog Barang",
+      shortLabel: "Katalog",
+      icon: "layers",
+      roles: ["kepala_gudang", "owner"],
+      public: false,
+      mobileRoles: ["kepala_gudang"],
+      stageHint: "Tahap 7"
+    },
+    {
       path: "/pengajuan",
       title: "Pengajuan Barang",
       shortLabel: "Ajukan",
@@ -294,6 +304,7 @@
 
     const tiles = [
       isMgr ? { path: "/stok-masuk", icon: "inbox", title: "Input Stok Masuk", desc: "Catat barang datang & mutasi" } : null,
+      isMgr ? { path: "/katalog", icon: "layers", title: "Katalog Barang", desc: "Cari SKU, cek stok & tambah barang" } : null,
       { path: "/pengajuan", icon: "send", title: "Ajukan Barang Keluar", desc: "Buat permintaan stok & draft" },
       isMgr ? { path: "/packing", icon: "package", title: "Siapkan & Packing", desc: "Validasi fisik & kode serah" } : null,
       { path: "/serah-terima", icon: "qr", title: "Scan Serah-Terima", desc: "Konfirmasi QR & terbitkan PDF" },

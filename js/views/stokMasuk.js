@@ -1,4 +1,4 @@
-/* View Stok Masuk & Mutasi Langsung - Kepala Gudang / Owner */
+/* View Stok Masuk, Mutasi Langsung & Katalog Barang - Kepala Gudang / Owner */
 (function () {
   "use strict";
 
@@ -6,6 +6,16 @@
   const Auth = window.GudangAuth;
   const Supa = window.GudangSupa;
   const CFG = window.GUDANG_CONFIG || {};
+
+  const sharedCatalog = {
+    items: [],
+    totalCount: 0,
+    loaded: false,
+    error: null
+  };
+
+  let draftOwnerId = null;
+  let sharedDraft = null;
 
   function parseNum(val) {
     if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
@@ -35,65 +45,356 @@
     };
   }
 
+  function findCatalogById(id) {
+    for (let i = 0; i < sharedCatalog.items.length; i++) {
+      if (sharedCatalog.items[i].id === id) return sharedCatalog.items[i];
+    }
+    return null;
+  }
+
+  function getDraftForProfile(profile) {
+    const uid = profile && profile.user_id ? profile.user_id : null;
+    const defaultCabang = (profile && profile.cabang) || CFG.DEFAULT_CABANG || "blimi";
+    if (!sharedDraft || draftOwnerId !== uid) {
+      draftOwnerId = uid;
+      sharedDraft = {
+        activeTab: "mutasi",
+        searchQuery: "",
+        catalogSearch: "",
+        onlyLowStock: false,
+        jenis: "MASUK",
+        tujuanCabang: defaultCabang,
+        catatan: "",
+        izinStokMinus: false,
+        autoFinalizePdf: true,
+        cart: [],
+        submitting: false,
+        lastResult: null,
+        historyRows: [],
+        historyLoading: false,
+        historyError: null
+      };
+    }
+    return sharedDraft;
+  }
+
+  function syncDraftStocks(draft) {
+    if (!draft || !Array.isArray(draft.cart)) return;
+    for (let i = 0; i < draft.cart.length; i++) {
+      const latest = findCatalogById(draft.cart[i].barang_id);
+      if (latest) {
+        draft.cart[i].stok_saat_ini = latest.stok_saat_ini;
+        draft.cart[i].stok_minimum = latest.stok_minimum;
+      }
+    }
+  }
+
+  function addItemToDraftCart(draft, item, opts) {
+    if (!draft || !item) return false;
+    const quiet = Boolean(opts && opts.quiet);
+    for (let i = 0; i < draft.cart.length; i++) {
+      if (draft.cart[i].barang_id === item.id) {
+        if (draft.jenis === "PENYESUAIAN" && draft.cart[i].mode === "SET_FISIK") {
+          if (!quiet) UI.toast(item.nama_barang + " sudah ada di daftar mutasi.", "info");
+        } else {
+          const cur = parseNum(draft.cart[i].qty);
+          draft.cart[i].qty = String((Number.isFinite(cur) ? cur : 0) + 1);
+          if (!quiet) UI.toast("Qty " + item.nama_barang + " ditambah +1.", "success", 2200);
+        }
+        return true;
+      }
+    }
+    draft.cart.push({
+      barang_id: item.id,
+      sku: item.sku,
+      nama_barang: item.nama_barang,
+      satuan: item.satuan,
+      stok_saat_ini: item.stok_saat_ini,
+      stok_minimum: item.stok_minimum,
+      qty: draft.jenis === "PENYESUAIAN" ? String(item.stok_saat_ini) : "1",
+      mode: draft.jenis === "PENYESUAIAN" ? "SET_FISIK" : "DELTA",
+      catatan_selisih: ""
+    });
+    if (!quiet) UI.toast(item.nama_barang + " ditambahkan ke daftar mutasi.", "success", 2200);
+    return true;
+  }
+
+  function fetchSharedCatalog(forceToast, onDone) {
+    if (!Supa.isConfigured()) {
+      sharedCatalog.error = "SUPABASE_ANON_KEY belum diisi pada js/config.js.";
+      sharedCatalog.loaded = true;
+      if (typeof onDone === "function") onDone();
+      return Promise.resolve();
+    }
+    const client = Supa.getClient();
+    return client
+      .from("master_barang")
+      .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini", { count: "exact" })
+      .order("nama_barang", { ascending: true })
+      .limit(500)
+      .then(function (res) {
+        if (res.error) {
+          sharedCatalog.error = res.error.message;
+        } else {
+          sharedCatalog.items = (res.data || []).map(normalizeItem);
+          sharedCatalog.totalCount = typeof res.count === "number" ? res.count : sharedCatalog.items.length;
+          sharedCatalog.error = null;
+          if (sharedDraft) syncDraftStocks(sharedDraft);
+          if (forceToast) UI.toast("Katalog barang diperbarui.", "success", 2000);
+        }
+        sharedCatalog.loaded = true;
+        if (typeof onDone === "function") onDone();
+      })
+      .catch(function (err) {
+        sharedCatalog.error = err && err.message ? err.message : "Gagal memuat katalog barang.";
+        sharedCatalog.loaded = true;
+        if (typeof onDone === "function") onDone();
+      });
+  }
+
+  function buildAutoCodes(extraExcludeSkus, extraExcludeBarcodes) {
+    var existingSkus = {};
+    var existingBarcodes = {};
+    var maxSkuSeq = 0;
+
+    for (var i = 0; i < sharedCatalog.items.length; i++) {
+      var it = sharedCatalog.items[i];
+      var s = String(it.sku || "").trim().toUpperCase();
+      var b = String(it.barcode_sku || "").trim();
+      if (s) existingSkus[s] = true;
+      if (b) existingBarcodes[b] = true;
+      var m = s.match(/^BLM-(\d+)$/);
+      if (m) {
+        var n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n > maxSkuSeq) maxSkuSeq = n;
+      }
+    }
+
+    if (Array.isArray(extraExcludeSkus)) {
+      for (var es = 0; es < extraExcludeSkus.length; es++) {
+        var exS = String(extraExcludeSkus[es] || "").trim().toUpperCase();
+        if (exS) {
+          existingSkus[exS] = true;
+          var em = exS.match(/^BLM-(\d+)$/);
+          if (em) {
+            var en = parseInt(em[1], 10);
+            if (Number.isFinite(en) && en > maxSkuSeq) maxSkuSeq = en;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(extraExcludeBarcodes)) {
+      for (var eb = 0; eb < extraExcludeBarcodes.length; eb++) {
+        var exB = String(extraExcludeBarcodes[eb] || "").trim();
+        if (exB) existingBarcodes[exB] = true;
+      }
+    }
+
+    var skuSeq = maxSkuSeq + 1;
+    var sku = "";
+    do {
+      sku = "BLM-" + String(skuSeq).padStart(4, "0");
+      skuSeq++;
+    } while (existingSkus[sku]);
+
+    var tz = (window.GUDANG_CONFIG && window.GUDANG_CONFIG.TIMEZONE) || "Asia/Makassar";
+    var dateParts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "2-digit",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(new Date());
+    var dm = {};
+    for (var p = 0; p < dateParts.length; p++) {
+      if (dateParts[p].type !== "literal") dm[dateParts[p].type] = dateParts[p].value;
+    }
+    var yymmdd = (dm.year || "26") + (dm.month || "01") + (dm.day || "01");
+    var bcPrefix = "20" + yymmdd;
+    var maxBcSeq = 0;
+
+    Object.keys(existingBarcodes).forEach(function (code) {
+      if (code.length === 13 && code.indexOf(bcPrefix) === 0) {
+        var seqPart = parseInt(code.slice(8, 12), 10);
+        if (Number.isFinite(seqPart) && seqPart > maxBcSeq) maxBcSeq = seqPart;
+      }
+    });
+
+    var bcSeq = maxBcSeq + 1;
+    var barcode = "";
+    do {
+      var body12 = bcPrefix + String(bcSeq).padStart(4, "0");
+      var sum = 0;
+      for (var k = 0; k < 12; k++) {
+        var digit = Number(body12.charAt(k));
+        sum += k % 2 === 0 ? digit : digit * 3;
+      }
+      var checkDigit = (10 - (sum % 10)) % 10;
+      barcode = body12 + String(checkDigit);
+      bcSeq++;
+    } while (existingBarcodes[barcode]);
+
+    return { sku: sku, barcode: barcode };
+  }
+
+  function openAddBarangModal(onCreated) {
+    const root = document.getElementById("modal-root");
+    if (!root) return;
+    const autoCodes = buildAutoCodes([], []);
+    root.hidden = false;
+    root.innerHTML =
+      '<div class="modal-card" role="dialog" aria-modal="true">' +
+        '<h3 class="modal-title">Tambah Barang Master Baru</h3>' +
+        '<p class="text-muted" style="margin-top:0;">SKU dan Barcode SKU terisi otomatis. Anda tetap dapat mengedit atau scan barcode pabrik secara manual.</p>' +
+        '<div id="mb-add-err" class="alert-banner danger hidden" style="margin-bottom:10px;"></div>' +
+        '<form id="form-add-barang">' +
+          '<div class="form-group">' +
+            '<div class="flex items-center justify-between gap-2">' +
+              '<label class="form-label" for="mb-sku" style="margin:0;">SKU (unik)</label>' +
+              '<button type="button" class="btn btn-outline btn-sm" id="mb-regen-codes" style="min-height:28px;padding:2px 9px;font-size:11.5px;">Generate Ulang</button>' +
+            '</div>' +
+            '<input id="mb-sku" class="form-control mono" type="text" value="' + UI.escapeHtml(autoCodes.sku) + '" placeholder="Otomatis: BLM-0001" required>' +
+          '</div>' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="mb-barcode">Barcode SKU (EAN-13 internal, bisa di-scan)</label>' +
+            '<input id="mb-barcode" class="form-control mono" type="text" value="' + UI.escapeHtml(autoCodes.barcode) + '" placeholder="Otomatis 13 digit / scan barcode">' +
+          '</div>' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="mb-nama">Nama Barang</label>' +
+            '<input id="mb-nama" class="form-control" type="text" placeholder="Contoh: Plastik UV 14% 200 Micron" required>' +
+          '</div>' +
+          '<div class="flex gap-2">' +
+            '<div class="form-group" style="flex:1;">' +
+              '<label class="form-label" for="mb-satuan">Satuan</label>' +
+              '<input id="mb-satuan" class="form-control" type="text" value="pcs" required>' +
+            '</div>' +
+            '<div class="form-group" style="flex:1;">' +
+              '<label class="form-label" for="mb-min">Stok Minimum</label>' +
+              '<input id="mb-min" class="form-control" type="text" inputmode="decimal" value="0">' +
+            '</div>' +
+            '<div class="form-group" style="flex:1;">' +
+              '<label class="form-label" for="mb-awal">Stok Awal</label>' +
+              '<input id="mb-awal" class="form-control" type="text" inputmode="decimal" value="0">' +
+            '</div>' +
+          '</div>' +
+          '<div class="modal-actions">' +
+            '<button type="button" class="btn btn-outline" id="mb-cancel">Batal</button>' +
+            '<button type="submit" class="btn btn-primary" id="mb-save">Simpan Barang</button>' +
+          '</div>' +
+        '</form>' +
+      '</div>';
+
+    const close = function () {
+      root.hidden = true;
+      root.innerHTML = "";
+    };
+    document.getElementById("mb-cancel").addEventListener("click", close);
+    root.onclick = function (e) {
+      if (e.target === root) close();
+    };
+
+    const skuInput = document.getElementById("mb-sku");
+    const barcodeInput = document.getElementById("mb-barcode");
+    const namaInput = document.getElementById("mb-nama");
+    if (namaInput) namaInput.focus();
+
+    document.getElementById("mb-regen-codes").addEventListener("click", function () {
+      const nextCodes = buildAutoCodes([skuInput.value], [barcodeInput.value]);
+      skuInput.value = nextCodes.sku;
+      barcodeInput.value = nextCodes.barcode;
+    });
+
+    document.getElementById("form-add-barang").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const errBox = document.getElementById("mb-add-err");
+      errBox.classList.add("hidden");
+
+      const fallback = buildAutoCodes([], []);
+      const sku = (skuInput.value.trim() || fallback.sku).toUpperCase();
+      const barcode = barcodeInput.value.trim() || fallback.barcode;
+      const nama = namaInput.value.trim();
+      const satuan = document.getElementById("mb-satuan").value.trim().toLowerCase() || "pcs";
+      const minVal = parseNum(document.getElementById("mb-min").value);
+      const awalVal = parseNum(document.getElementById("mb-awal").value);
+
+      if (!nama) {
+        errBox.textContent = "Nama Barang wajib diisi.";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      if (!Number.isFinite(minVal) || minVal < 0 || !Number.isFinite(awalVal) || awalVal < 0) {
+        errBox.textContent = "Stok minimum dan stok awal harus berupa angka >= 0.";
+        errBox.classList.remove("hidden");
+        return;
+      }
+
+      skuInput.value = sku;
+      barcodeInput.value = barcode;
+
+      const saveBtn = document.getElementById("mb-save");
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<span class="spinner spinner-sm"></span><span>Menyimpan...</span>';
+
+      const payload = {
+        sku: sku,
+        barcode_sku: barcode,
+        nama_barang: nama,
+        satuan: satuan,
+        stok_minimum: minVal,
+        stok_saat_ini: awalVal
+      };
+
+      Supa.getClient()
+        .from("master_barang")
+        .insert(payload)
+        .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini")
+        .single()
+        .then(function (res) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Simpan Barang";
+          if (res.error) {
+            if (res.error.code === "23505") {
+              errBox.textContent = "SKU atau Barcode SKU sudah dipakai. Klik Generate Ulang lalu simpan lagi.";
+            } else {
+              errBox.textContent = "Gagal menyimpan barang: " + res.error.message;
+            }
+            errBox.classList.remove("hidden");
+            return;
+          }
+          const created = normalizeItem(res.data);
+          UI.toast("Barang " + created.nama_barang + " (" + created.sku + ") berhasil ditambahkan.", "success");
+          close();
+          fetchSharedCatalog(false, function () {
+            if (typeof onCreated === "function") onCreated(created);
+          });
+        });
+    });
+  }
+
   function renderStokMasukView(container, ctx) {
     const profile = ctx.profile;
     const defaultCabang = profile.cabang || CFG.DEFAULT_CABANG || "blimi";
+    const params = (ctx && ctx.params) || {};
 
-    const state = {
-      activeTab: "mutasi",
-      catalog: [],
-      catalogLoaded: false,
-      catalogError: null,
-      searchQuery: "",
-      catalogSearch: "",
-      onlyLowStock: false,
-      jenis: "MASUK",
-      tujuanCabang: defaultCabang,
-      catatan: "",
-      izinStokMinus: false,
-      autoFinalizePdf: true,
-      cart: [],
-      submitting: false,
-      lastResult: null,
-      historyRows: [],
-      historyLoading: false,
-      historyError: null
-    };
-
-    function findCatalogById(id) {
-      for (let i = 0; i < state.catalog.length; i++) {
-        if (state.catalog[i].id === id) return state.catalog[i];
-      }
-      return null;
+    if (params.tab === "katalog") {
+      ctx.navigate("/katalog");
+      return;
     }
+
+    const state = getDraftForProfile(profile);
+    if (params.tab === "riwayat") {
+      state.activeTab = "riwayat";
+    } else if (params.tab === "mutasi" || params.add) {
+      state.activeTab = "mutasi";
+    } else if (state.activeTab !== "riwayat") {
+      state.activeTab = "mutasi";
+    }
+
+    let pendingAddId = params.add ? String(params.add) : null;
 
     function addItemToCart(item) {
       if (!item) return;
-      for (let i = 0; i < state.cart.length; i++) {
-        if (state.cart[i].barang_id === item.id) {
-          if (state.jenis === "PENYESUAIAN" && state.cart[i].mode === "SET_FISIK") {
-            UI.toast(item.nama_barang + " sudah ada di daftar.", "info");
-          } else {
-            const cur = parseNum(state.cart[i].qty);
-            state.cart[i].qty = String((Number.isFinite(cur) ? cur : 0) + 1);
-            UI.toast("Qty " + item.nama_barang + " ditambah +1.", "success", 2200);
-          }
-          renderCartOnly();
-          return;
-        }
-      }
-      state.cart.push({
-        barang_id: item.id,
-        sku: item.sku,
-        nama_barang: item.nama_barang,
-        satuan: item.satuan,
-        stok_saat_ini: item.stok_saat_ini,
-        stok_minimum: item.stok_minimum,
-        qty: state.jenis === "PENYESUAIAN" ? String(item.stok_saat_ini) : "1",
-        mode: state.jenis === "PENYESUAIAN" ? "SET_FISIK" : "DELTA",
-        catatan_selisih: ""
-      });
-      UI.toast(item.nama_barang + " ditambahkan.", "success", 2000);
+      addItemToDraftCart(state, item);
       renderCartOnly();
     }
 
@@ -107,36 +408,23 @@
     }
 
     function loadCatalog(forceToast) {
-      if (!Supa.isConfigured()) {
-        state.catalogError = "SUPABASE_ANON_KEY belum diisi pada js/config.js.";
-        renderShell();
-        return Promise.resolve();
-      }
-      const client = Supa.getClient();
-      return client
-        .from("master_barang")
-        .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini")
-        .order("nama_barang", { ascending: true })
-        .limit(500)
-        .then(function (res) {
-          if (res.error) {
-            state.catalogError = res.error.message;
-          } else {
-            state.catalog = (res.data || []).map(normalizeItem);
-            state.catalogError = null;
-            // Segarkan angka stok_saat_ini pada item yang sedang ada di keranjang
-            for (let i = 0; i < state.cart.length; i++) {
-              const latest = findCatalogById(state.cart[i].barang_id);
-              if (latest) {
-                state.cart[i].stok_saat_ini = latest.stok_saat_ini;
-                state.cart[i].stok_minimum = latest.stok_minimum;
-              }
-            }
-            if (forceToast) UI.toast("Katalog barang diperbarui.", "success", 2000);
+      return fetchSharedCatalog(forceToast, function () {
+        if (!document.getElementById("sm-root")) return;
+        if (pendingAddId) {
+          const picked = findCatalogById(pendingAddId);
+          pendingAddId = null;
+          if (picked) {
+            addItemToDraftCart(state, picked);
+            try {
+              window.history.replaceState(null, "", "#/stok-masuk");
+            } catch (e) {}
           }
-          state.catalogLoaded = true;
-          if (document.getElementById("sm-root")) renderTabBody();
-        });
+        }
+        if (state.activeTab === "mutasi") {
+          renderSearchResultsOnly();
+          renderCartOnly();
+        }
+      });
     }
 
     function loadHistory() {
@@ -219,235 +507,19 @@
       });
     }
 
-    function buildAutoCodes(extraExcludeSkus, extraExcludeBarcodes) {
-      var existingSkus = {};
-      var existingBarcodes = {};
-      var maxSkuSeq = 0;
-
-      for (var i = 0; i < state.catalog.length; i++) {
-        var it = state.catalog[i];
-        var s = String(it.sku || "").trim().toUpperCase();
-        var b = String(it.barcode_sku || "").trim();
-        if (s) existingSkus[s] = true;
-        if (b) existingBarcodes[b] = true;
-        var m = s.match(/^BLM-(\d+)$/);
-        if (m) {
-          var n = parseInt(m[1], 10);
-          if (Number.isFinite(n) && n > maxSkuSeq) maxSkuSeq = n;
-        }
-      }
-
-      if (Array.isArray(extraExcludeSkus)) {
-        for (var es = 0; es < extraExcludeSkus.length; es++) {
-          var exS = String(extraExcludeSkus[es] || "").trim().toUpperCase();
-          if (exS) {
-            existingSkus[exS] = true;
-            var em = exS.match(/^BLM-(\d+)$/);
-            if (em) {
-              var en = parseInt(em[1], 10);
-              if (Number.isFinite(en) && en > maxSkuSeq) maxSkuSeq = en;
-            }
-          }
-        }
-      }
-
-      if (Array.isArray(extraExcludeBarcodes)) {
-        for (var eb = 0; eb < extraExcludeBarcodes.length; eb++) {
-          var exB = String(extraExcludeBarcodes[eb] || "").trim();
-          if (exB) existingBarcodes[exB] = true;
-        }
-      }
-
-      var skuSeq = maxSkuSeq + 1;
-      var sku = "";
-      do {
-        sku = "BLM-" + String(skuSeq).padStart(4, "0");
-        skuSeq++;
-      } while (existingSkus[sku]);
-
-      var tz = (window.GUDANG_CONFIG && window.GUDANG_CONFIG.TIMEZONE) || "Asia/Makassar";
-      var dateParts = new Intl.DateTimeFormat("en-CA", {
-        timeZone: tz,
-        year: "2-digit",
-        month: "2-digit",
-        day: "2-digit"
-      }).formatToParts(new Date());
-      var dm = {};
-      for (var p = 0; p < dateParts.length; p++) {
-        if (dateParts[p].type !== "literal") dm[dateParts[p].type] = dateParts[p].value;
-      }
-      var yymmdd = (dm.year || "26") + (dm.month || "01") + (dm.day || "01");
-      var bcPrefix = "20" + yymmdd;
-      var maxBcSeq = 0;
-
-      Object.keys(existingBarcodes).forEach(function (code) {
-        if (code.length === 13 && code.indexOf(bcPrefix) === 0) {
-          var seqPart = parseInt(code.slice(8, 12), 10);
-          if (Number.isFinite(seqPart) && seqPart > maxBcSeq) maxBcSeq = seqPart;
-        }
-      });
-
-      var bcSeq = maxBcSeq + 1;
-      var barcode = "";
-      do {
-        var body12 = bcPrefix + String(bcSeq).padStart(4, "0");
-        var sum = 0;
-        for (var k = 0; k < 12; k++) {
-          var digit = Number(body12.charAt(k));
-          sum += k % 2 === 0 ? digit : digit * 3;
-        }
-        var checkDigit = (10 - (sum % 10)) % 10;
-        barcode = body12 + String(checkDigit);
-        bcSeq++;
-      } while (existingBarcodes[barcode]);
-
-      return { sku: sku, barcode: barcode };
-    }
-
-    function openAddBarangModal() {
-      const root = document.getElementById("modal-root");
-      if (!root) return;
-      const autoCodes = buildAutoCodes([], []);
-      root.hidden = false;
-      root.innerHTML =
-        '<div class="modal-card" role="dialog" aria-modal="true">' +
-          '<h3 class="modal-title">Tambah Barang Master Baru</h3>' +
-          '<p class="text-muted" style="margin-top:0;">SKU dan Barcode SKU terisi otomatis. Anda tetap dapat mengedit atau scan barcode pabrik secara manual.</p>' +
-          '<div id="mb-add-err" class="alert-banner danger hidden" style="margin-bottom:10px;"></div>' +
-          '<form id="form-add-barang">' +
-            '<div class="form-group">' +
-              '<div class="flex items-center justify-between gap-2">' +
-                '<label class="form-label" for="mb-sku" style="margin:0;">SKU (unik)</label>' +
-                '<button type="button" class="btn btn-outline btn-sm" id="mb-regen-codes" style="min-height:28px;padding:2px 9px;font-size:11.5px;">Generate Ulang</button>' +
-              '</div>' +
-              '<input id="mb-sku" class="form-control mono" type="text" value="' + UI.escapeHtml(autoCodes.sku) + '" placeholder="Otomatis: BLM-0001" required>' +
-            '</div>' +
-            '<div class="form-group">' +
-              '<label class="form-label" for="mb-barcode">Barcode SKU (EAN-13 internal, bisa di-scan)</label>' +
-              '<input id="mb-barcode" class="form-control mono" type="text" value="' + UI.escapeHtml(autoCodes.barcode) + '" placeholder="Otomatis 13 digit / scan barcode">' +
-            '</div>' +
-            '<div class="form-group">' +
-              '<label class="form-label" for="mb-nama">Nama Barang</label>' +
-              '<input id="mb-nama" class="form-control" type="text" placeholder="Contoh: Plastik UV 14% 200 Micron" required>' +
-            '</div>' +
-            '<div class="flex gap-2">' +
-              '<div class="form-group" style="flex:1;">' +
-                '<label class="form-label" for="mb-satuan">Satuan</label>' +
-                '<input id="mb-satuan" class="form-control" type="text" value="pcs" required>' +
-              '</div>' +
-              '<div class="form-group" style="flex:1;">' +
-                '<label class="form-label" for="mb-min">Stok Minimum</label>' +
-                '<input id="mb-min" class="form-control" type="text" inputmode="decimal" value="0">' +
-              '</div>' +
-              '<div class="form-group" style="flex:1;">' +
-                '<label class="form-label" for="mb-awal">Stok Awal</label>' +
-                '<input id="mb-awal" class="form-control" type="text" inputmode="decimal" value="0">' +
-              '</div>' +
-            '</div>' +
-            '<div class="modal-actions">' +
-              '<button type="button" class="btn btn-outline" id="mb-cancel">Batal</button>' +
-              '<button type="submit" class="btn btn-primary" id="mb-save">Simpan Barang</button>' +
-            '</div>' +
-          '</form>' +
-        '</div>';
-
-      const close = function () {
-        root.hidden = true;
-        root.innerHTML = "";
-      };
-      document.getElementById("mb-cancel").addEventListener("click", close);
-      root.onclick = function (e) {
-        if (e.target === root) close();
-      };
-
-      const skuInput = document.getElementById("mb-sku");
-      const barcodeInput = document.getElementById("mb-barcode");
-      const namaInput = document.getElementById("mb-nama");
-      if (namaInput) namaInput.focus();
-
-      document.getElementById("mb-regen-codes").addEventListener("click", function () {
-        const nextCodes = buildAutoCodes([skuInput.value], [barcodeInput.value]);
-        skuInput.value = nextCodes.sku;
-        barcodeInput.value = nextCodes.barcode;
-      });
-
-      document.getElementById("form-add-barang").addEventListener("submit", function (e) {
-        e.preventDefault();
-        const errBox = document.getElementById("mb-add-err");
-        errBox.classList.add("hidden");
-
-        const fallback = buildAutoCodes([], []);
-        const sku = (skuInput.value.trim() || fallback.sku).toUpperCase();
-        const barcode = barcodeInput.value.trim() || fallback.barcode;
-        const nama = namaInput.value.trim();
-        const satuan = document.getElementById("mb-satuan").value.trim().toLowerCase() || "pcs";
-        const minVal = parseNum(document.getElementById("mb-min").value);
-        const awalVal = parseNum(document.getElementById("mb-awal").value);
-
-        if (!nama) {
-          errBox.textContent = "Nama Barang wajib diisi.";
-          errBox.classList.remove("hidden");
-          return;
-        }
-        if (!Number.isFinite(minVal) || minVal < 0 || !Number.isFinite(awalVal) || awalVal < 0) {
-          errBox.textContent = "Stok minimum dan stok awal harus berupa angka >= 0.";
-          errBox.classList.remove("hidden");
-          return;
-        }
-
-        skuInput.value = sku;
-        barcodeInput.value = barcode;
-
-        const saveBtn = document.getElementById("mb-save");
-        saveBtn.disabled = true;
-        saveBtn.innerHTML = '<span class="spinner spinner-sm"></span><span>Menyimpan...</span>';
-
-        const payload = {
-          sku: sku,
-          barcode_sku: barcode,
-          nama_barang: nama,
-          satuan: satuan,
-          stok_minimum: minVal,
-          stok_saat_ini: awalVal
-        };
-
-        Supa.getClient()
-          .from("master_barang")
-          .insert(payload)
-          .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini")
-          .single()
-          .then(function (res) {
-            saveBtn.disabled = false;
-            saveBtn.textContent = "Simpan Barang";
-            if (res.error) {
-              if (res.error.code === "23505") {
-                errBox.textContent = "SKU atau Barcode SKU sudah dipakai. Klik Generate Ulang lalu simpan lagi.";
-              } else {
-                errBox.textContent = "Gagal menyimpan barang: " + res.error.message;
-              }
-              errBox.classList.remove("hidden");
-              return;
-            }
-            const created = normalizeItem(res.data);
-            UI.toast("Barang " + created.nama_barang + " (" + created.sku + ") berhasil ditambahkan.", "success");
-            close();
-            loadCatalog(false);
-          });
-      });
-    }
     function renderSearchResultsOnly() {
       const box = document.getElementById("sm-search-results");
       if (!box) return;
-      if (state.catalogError) {
-        box.innerHTML = UI.renderErrorCard("Gagal memuat master barang", state.catalogError);
+      if (sharedCatalog.error) {
+        box.innerHTML = UI.renderErrorCard("Gagal memuat master barang", sharedCatalog.error);
         return;
       }
-      if (!state.catalogLoaded) {
+      if (!sharedCatalog.loaded) {
         box.innerHTML = '<div class="text-muted" style="padding:10px 0;">Memuat katalog barang...</div>';
         return;
       }
       const q = state.searchQuery.trim().toLowerCase();
-      const filtered = state.catalog.filter(function (it) {
+      const filtered = sharedCatalog.items.filter(function (it) {
         if (!q) return true;
         return (
           it.nama_barang.toLowerCase().indexOf(q) !== -1 ||
@@ -868,7 +940,7 @@
           e.preventDefault();
           const key = state.searchQuery.trim().toLowerCase();
           if (!key) return;
-          const exact = state.catalog.filter(function (it) {
+          const exact = sharedCatalog.items.filter(function (it) {
             return it.sku.toLowerCase() === key || (it.barcode_sku && it.barcode_sku.toLowerCase() === key);
           });
           if (exact.length === 1) {
@@ -885,7 +957,13 @@
       document.getElementById("sm-btn-reload-cat").addEventListener("click", function () {
         loadCatalog(true);
       });
-      document.getElementById("sm-btn-new-item").addEventListener("click", openAddBarangModal);
+      document.getElementById("sm-btn-new-item").addEventListener("click", function () {
+        openAddBarangModal(function () {
+          if (document.getElementById("sm-root") && state.activeTab === "mutasi") {
+            renderSearchResultsOnly();
+          }
+        });
+      });
       document.getElementById("sm-btn-submit").addEventListener("click", submitMutasi);
 
       const retryBtn = document.getElementById("sm-btn-retry-pdf");
@@ -913,87 +991,6 @@
 
       renderSearchResultsOnly();
       renderCartOnly();
-    }
-
-    function renderKatalogTab(mount) {
-      const totalSku = state.catalog.length;
-      const lowCount = state.catalog.filter(function (it) { return it.stok_saat_ini <= it.stok_minimum; }).length;
-      const q = state.catalogSearch.trim().toLowerCase();
-      const filtered = state.catalog.filter(function (it) {
-        if (state.onlyLowStock && !(it.stok_saat_ini <= it.stok_minimum)) return false;
-        if (!q) return true;
-        return (
-          it.nama_barang.toLowerCase().indexOf(q) !== -1 ||
-          it.sku.toLowerCase().indexOf(q) !== -1 ||
-          it.barcode_sku.toLowerCase().indexOf(q) !== -1
-        );
-      });
-
-      mount.innerHTML =
-        '<div class="grid-kpi" style="grid-template-columns:repeat(2,minmax(0,1fr));">' +
-          '<div class="kpi-card"><div class="kpi-label">Total SKU Master</div><div class="kpi-value">' + totalSku + '</div><div class="kpi-hint">Maks. 500 ditampilkan</div></div>' +
-          '<div class="kpi-card rose"><div class="kpi-label">Stok Menipis</div><div class="kpi-value">' + lowCount + '</div><div class="kpi-hint">Stok &lt;= minimum</div></div>' +
-        "</div>" +
-        '<div class="card">' +
-          '<div class="card-header">' +
-            '<div><h3 class="card-title">Katalog Master Barang</h3><p class="card-sub">Data dari public.master_barang</p></div>' +
-            '<div class="flex gap-2">' +
-              '<button type="button" class="btn btn-outline btn-sm" id="cat-refresh">' + UI.icon("refresh") + "<span>Muat Ulang</span></button>" +
-              '<button type="button" class="btn btn-primary btn-sm" id="cat-add">+ Tambah Barang</button>' +
-            "</div>" +
-          "</div>" +
-          '<div class="flex flex-wrap items-center gap-2" style="margin-bottom:12px;">' +
-            '<input id="cat-search" class="form-control" type="search" style="flex:1;min-width:200px;" value="' + UI.escapeHtml(state.catalogSearch) + '" placeholder="Cari SKU, barcode, atau nama...">' +
-            '<label class="flex items-center gap-2 text-sm" style="cursor:pointer;">' +
-              '<input type="checkbox" id="cat-low-only"' + (state.onlyLowStock ? " checked" : "") + ">" +
-              "<span>Hanya stok menipis</span>" +
-            "</label>" +
-          "</div>" +
-          (state.catalogError
-            ? UI.renderErrorCard("Gagal memuat katalog", state.catalogError)
-            : !state.catalogLoaded
-              ? UI.renderLoading("Memuat katalog...")
-              : filtered.length === 0
-                ? UI.renderEmpty("Barang tidak ditemukan", "Coba ubah kata kunci pencarian atau tambah barang baru.")
-                : '<div class="table-wrap"><table class="data-table">' +
-                    "<thead><tr><th>SKU / Barcode</th><th>Nama Barang</th><th>Stok</th><th>Min</th><th>Satuan</th><th>Aksi</th></tr></thead>" +
-                    "<tbody>" +
-                      filtered.map(function (it) {
-                        const isLow = it.stok_saat_ini <= it.stok_minimum;
-                        return (
-                          "<tr>" +
-                            '<td class="mono"><strong>' + UI.escapeHtml(it.sku) + "</strong>" + (it.barcode_sku ? '<div class="text-sm" style="color:var(--slate-500);">' + UI.escapeHtml(it.barcode_sku) + "</div>" : "") + "</td>" +
-                            "<td>" + UI.escapeHtml(it.nama_barang) + "</td>" +
-                            '<td><span class="badge ' + (isLow ? "badge-rose" : "badge-emerald") + '">' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + "</span></td>" +
-                            "<td>" + UI.escapeHtml(UI.formatNumber(it.stok_minimum)) + "</td>" +
-                            "<td>" + UI.escapeHtml(it.satuan) + "</td>" +
-                            '<td><button type="button" class="btn btn-soft btn-sm" data-cat-pick="' + UI.escapeHtml(it.id) + '">+ Mutasi</button></td>' +
-                          "</tr>"
-                        );
-                      }).join("") +
-                    "</tbody>" +
-                  "</table></div>") +
-        "</div>";
-
-      document.getElementById("cat-refresh").addEventListener("click", function () { loadCatalog(true); });
-      document.getElementById("cat-add").addEventListener("click", openAddBarangModal);
-      const cs = document.getElementById("cat-search");
-      cs.addEventListener("input", UI.debounce(function () {
-        state.catalogSearch = cs.value;
-        renderKatalogTab(mount);
-      }, 200));
-      document.getElementById("cat-low-only").addEventListener("change", function (e) {
-        state.onlyLowStock = e.target.checked;
-        renderKatalogTab(mount);
-      });
-      mount.querySelectorAll("[data-cat-pick]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          const item = findCatalogById(btn.getAttribute("data-cat-pick"));
-          state.activeTab = "mutasi";
-          addItemToCart(item);
-          renderShell();
-        });
-      });
     }
 
     function renderRiwayatTab(mount) {
@@ -1056,7 +1053,6 @@
       const body = document.getElementById("sm-tab-body");
       if (!body) return;
       if (state.activeTab === "mutasi") renderMutasiTab(body);
-      else if (state.activeTab === "katalog") renderKatalogTab(body);
       else renderRiwayatTab(body);
     }
 
@@ -1065,7 +1061,6 @@
         '<div id="sm-root">' +
           '<div class="flex flex-wrap gap-2" style="margin-bottom:14px;">' +
             '<button type="button" class="btn ' + (state.activeTab === "mutasi" ? "btn-primary" : "btn-outline") + ' btn-sm" data-tab="mutasi">' + UI.icon("inbox") + "<span>Input Mutasi</span></button>" +
-            '<button type="button" class="btn ' + (state.activeTab === "katalog" ? "btn-primary" : "btn-outline") + ' btn-sm" data-tab="katalog">' + UI.icon("package") + "<span>Katalog Barang</span></button>" +
             '<button type="button" class="btn ' + (state.activeTab === "riwayat" ? "btn-primary" : "btn-outline") + ' btn-sm" data-tab="riwayat">' + UI.icon("archive") + "<span>Riwayat Mutasi</span></button>" +
           "</div>" +
           '<div id="sm-tab-body"></div>' +
@@ -1083,10 +1078,158 @@
     }
 
     renderShell();
+    if (state.activeTab === "riwayat") loadHistory();
     loadCatalog(false);
+  }
+
+  function renderKatalogView(container, ctx) {
+    const profile = ctx.profile;
+    const draft = getDraftForProfile(profile);
+
+    function renderKatalogTableOnly() {
+      const rootEl = document.getElementById("cat-root");
+      const wrap = document.getElementById("cat-table-wrap");
+      const elTotal = document.getElementById("cat-kpi-total");
+      const elHint = document.getElementById("cat-kpi-hint");
+      const elLow = document.getElementById("cat-kpi-low");
+      if (!rootEl || !wrap) return;
+
+      const items = sharedCatalog.items;
+      const totalShown = items.length;
+      const totalExact = sharedCatalog.totalCount > totalShown ? sharedCatalog.totalCount : totalShown;
+      const lowCount = items.filter(function (it) { return it.stok_saat_ini <= it.stok_minimum; }).length;
+
+      if (elTotal) elTotal.textContent = sharedCatalog.loaded && !sharedCatalog.error ? UI.formatNumber(totalExact) : "-";
+      if (elLow) elLow.textContent = sharedCatalog.loaded && !sharedCatalog.error ? UI.formatNumber(lowCount) : "-";
+      if (elHint) {
+        elHint.textContent = totalExact > totalShown
+          ? "Menampilkan " + UI.formatNumber(totalShown) + " dari " + UI.formatNumber(totalExact) + " SKU"
+          : "Total tersimpan di master_barang";
+      }
+
+      if (sharedCatalog.error) {
+        wrap.innerHTML = UI.renderErrorCard("Gagal memuat katalog", sharedCatalog.error);
+        return;
+      }
+      if (!sharedCatalog.loaded) {
+        wrap.innerHTML = UI.renderLoading("Memuat katalog...");
+        return;
+      }
+
+      const q = draft.catalogSearch.trim().toLowerCase();
+      const filtered = items.filter(function (it) {
+        if (draft.onlyLowStock && !(it.stok_saat_ini <= it.stok_minimum)) return false;
+        if (!q) return true;
+        return (
+          it.nama_barang.toLowerCase().indexOf(q) !== -1 ||
+          it.sku.toLowerCase().indexOf(q) !== -1 ||
+          it.barcode_sku.toLowerCase().indexOf(q) !== -1
+        );
+      });
+
+      if (filtered.length === 0) {
+        const hasFilter = Boolean(q || draft.onlyLowStock);
+        wrap.innerHTML = UI.renderEmpty(
+          "Barang tidak ditemukan",
+          hasFilter
+            ? "Coba ubah kata kunci pencarian, matikan filter stok menipis, atau tambah barang baru."
+            : "Belum ada data barang di public.master_barang.",
+          hasFilter ? '<button type="button" class="btn btn-outline btn-sm" id="cat-reset-filter">Reset Pencarian</button>' : ""
+        );
+        const resetBtn = document.getElementById("cat-reset-filter");
+        if (resetBtn) {
+          resetBtn.addEventListener("click", function () {
+            draft.catalogSearch = "";
+            draft.onlyLowStock = false;
+            const cs = document.getElementById("cat-search");
+            const lo = document.getElementById("cat-low-only");
+            if (cs) cs.value = "";
+            if (lo) lo.checked = false;
+            renderKatalogTableOnly();
+          });
+        }
+        return;
+      }
+
+      wrap.innerHTML =
+        '<div class="table-wrap"><table class="data-table">' +
+          "<thead><tr><th>SKU / Barcode</th><th>Nama Barang</th><th>Stok</th><th>Min</th><th>Satuan</th><th>Aksi</th></tr></thead>" +
+          "<tbody>" +
+            filtered.map(function (it) {
+              const isLow = it.stok_saat_ini <= it.stok_minimum;
+              return (
+                "<tr>" +
+                  '<td class="mono"><strong>' + UI.escapeHtml(it.sku) + "</strong>" + (it.barcode_sku ? '<div class="text-sm" style="color:var(--slate-500);">' + UI.escapeHtml(it.barcode_sku) + "</div>" : "") + "</td>" +
+                  "<td>" + UI.escapeHtml(it.nama_barang) + "</td>" +
+                  '<td><span class="badge ' + (isLow ? "badge-rose" : "badge-emerald") + '">' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + "</span></td>" +
+                  "<td>" + UI.escapeHtml(UI.formatNumber(it.stok_minimum)) + "</td>" +
+                  "<td>" + UI.escapeHtml(it.satuan) + "</td>" +
+                  '<td><button type="button" class="btn btn-soft btn-sm" data-cat-pick="' + UI.escapeHtml(it.id) + '">+ Mutasi</button></td>' +
+                "</tr>"
+              );
+            }).join("") +
+          "</tbody>" +
+        "</table></div>";
+
+      wrap.querySelectorAll("[data-cat-pick]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const item = findCatalogById(btn.getAttribute("data-cat-pick"));
+          if (!item) return;
+          addItemToDraftCart(draft, item);
+          draft.activeTab = "mutasi";
+          ctx.navigate("/stok-masuk");
+        });
+      });
+    }
+
+    container.innerHTML =
+      '<div id="cat-root">' +
+        '<div class="grid-kpi" style="grid-template-columns:repeat(2,minmax(0,1fr));">' +
+          '<div class="kpi-card"><div class="kpi-label">Total SKU Master</div><div class="kpi-value" id="cat-kpi-total">-</div><div class="kpi-hint" id="cat-kpi-hint">Total tersimpan di master_barang</div></div>' +
+          '<div class="kpi-card rose"><div class="kpi-label">Stok Menipis</div><div class="kpi-value" id="cat-kpi-low">-</div><div class="kpi-hint">Stok &lt;= minimum</div></div>' +
+        "</div>" +
+        '<div class="card">' +
+          '<div class="card-header">' +
+            '<div><h3 class="card-title">Katalog Master Barang</h3><p class="card-sub">Data dari public.master_barang</p></div>' +
+            '<div class="flex flex-wrap gap-2">' +
+              '<button type="button" class="btn btn-outline btn-sm" id="cat-refresh">' + UI.icon("refresh") + "<span>Muat Ulang</span></button>" +
+              '<button type="button" class="btn btn-primary btn-sm" id="cat-add">+ Tambah Barang</button>' +
+            "</div>" +
+          "</div>" +
+          '<div class="flex flex-wrap items-center gap-2" style="margin-bottom:12px;">' +
+            '<input id="cat-search" class="form-control" type="search" style="flex:1;min-width:200px;" value="' + UI.escapeHtml(draft.catalogSearch) + '" placeholder="Cari SKU, barcode, atau nama...">' +
+            '<label class="flex items-center gap-2 text-sm" style="cursor:pointer;">' +
+              '<input type="checkbox" id="cat-low-only"' + (draft.onlyLowStock ? " checked" : "") + ">" +
+              "<span>Hanya stok menipis</span>" +
+            "</label>" +
+          "</div>" +
+          '<div id="cat-table-wrap"></div>' +
+        "</div>" +
+      "</div>";
+
+    document.getElementById("cat-refresh").addEventListener("click", function () {
+      fetchSharedCatalog(true, renderKatalogTableOnly);
+    });
+    document.getElementById("cat-add").addEventListener("click", function () {
+      openAddBarangModal(renderKatalogTableOnly);
+    });
+    const cs = document.getElementById("cat-search");
+    const debouncedCatSearch = UI.debounce(renderKatalogTableOnly, 180);
+    cs.addEventListener("input", function () {
+      draft.catalogSearch = cs.value;
+      debouncedCatSearch();
+    });
+    document.getElementById("cat-low-only").addEventListener("change", function (e) {
+      draft.onlyLowStock = e.target.checked;
+      renderKatalogTableOnly();
+    });
+
+    renderKatalogTableOnly();
+    fetchSharedCatalog(false, renderKatalogTableOnly);
   }
 
   if (window.GudangApp && typeof window.GudangApp.registerView === "function") {
     window.GudangApp.registerView("/stok-masuk", renderStokMasukView);
+    window.GudangApp.registerView("/katalog", renderKatalogView);
   }
 })();
