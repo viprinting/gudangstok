@@ -1,8 +1,9 @@
-/* View Scan Barcode/QR Serah-Terima (via rpc_konfirmasi_terima_qr + finalisasi PDF) */
+/* View Scan Barcode/QR Serah-Terima (khusus Kepala Gudang/Owner, via rpc_konfirmasi_terima_qr + finalisasi PDF) */
 (function () {
   "use strict";
 
   const UI = window.GudangUI;
+  const Auth = window.GudangAuth;
   const Supa = window.GudangSupa;
 
   let activeScanner = null;
@@ -23,7 +24,61 @@
     return data;
   }
 
+  function normalizeScanInput(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "";
+    if (/^GUDANG:TX:/i.test(trimmed)) {
+      return "GUDANG:TX:" + trimmed.slice(10).replace(/\s+/g, "").toLowerCase();
+    }
+    const compact = trimmed.replace(/\s+/g, "");
+    if (/^[0-9]{6}$/.test(compact)) return compact;
+    if (/^[0-9a-fA-F]{32}$/.test(compact)) return compact.toLowerCase();
+    return compact;
+  }
+
+  function renderOtpBadgeHtml(otp) {
+    if (!otp) return "";
+    const now = Date.now();
+    const st = otp.otp_state;
+    const qrMs = otp.qr_expires_at ? new Date(otp.qr_expires_at).getTime() : 0;
+    const otpMs = otp.otp_expires_at ? new Date(otp.otp_expires_at).getTime() : 0;
+    if (st === "SIAP_UNDUH" && qrMs > now) {
+      return '<span class="badge badge-emerald">QR Aktif</span>';
+    }
+    if (st === "MENUNGGU_OTP" && otpMs > now) {
+      return '<span class="badge badge-amber">Menunggu Input OTP</span>';
+    }
+    if (st === "OTP_KEDALUWARSA" || (st === "SIAP_UNDUH" && qrMs <= now) || (st === "MENUNGGU_OTP" && otpMs <= now)) {
+      return '<span class="badge badge-amber">OTP/QR Hangus</span>';
+    }
+    return '<span class="badge" style="background:#f1f5f9;color:#475569;">Belum OTP WA</span>';
+  }
+
   function renderSerahTerimaView(container, ctx) {
+    const profile = (ctx && ctx.profile) || {};
+    const isMgr = Auth && typeof Auth.isManager === "function"
+      ? Auth.isManager()
+      : (profile.role === "kepala_gudang" || profile.role === "owner");
+
+    if (!isMgr) {
+      stopScannerQuietly();
+      container.innerHTML =
+        '<div id="st-root">' +
+          '<div class="card">' +
+            '<div class="card-header"><div><h3 class="card-title">Scan Terima Khusus Kepala Gudang / Owner</h3><p class="card-sub">Alur serah-terima terbaru menggunakan OTP WA penerima</p></div></div>' +
+            '<p class="text-sm" style="color:var(--slate-700);">Sebagai penerima barang, buka menu <strong>Pengajuan &rarr; Daftar Pengajuan</strong>, lalu tekan <strong>Kirim OTP WA</strong> pada transaksi berstatus <strong>MENUNGGU TERIMA</strong> untuk mengunduh PDF QR. Tunjukkan PDF QR tersebut kepada Kepala Gudang/Owner saat pengambilan.</p>' +
+            '<div class="mt-3"><button type="button" class="btn btn-primary btn-sm" id="st-go-pengajuan">Buka Pengajuan</button></div>' +
+          '</div>' +
+        '</div>';
+      const goBtn = document.getElementById("st-go-pengajuan");
+      if (goBtn) {
+        goBtn.addEventListener("click", function () {
+          ctx.navigate("/pengajuan");
+        });
+      }
+      return;
+    }
+
     const initialCode = (ctx.params && (ctx.params.kode || ctx.params.token)) || "";
 
     const state = {
@@ -33,11 +88,30 @@
       previewItems: [],
       previewLoading: false,
       readyList: [],
+      otpStatusMap: {},
       listLoading: false,
       confirming: false,
       doneResult: null
     };
     activeState = state;
+
+    function loadOtpStatuses(rows) {
+      if (!rows || rows.length === 0 || !Supa.isConfigured()) return;
+      const ids = rows.map(function (r) { return r.id; }).slice(0, 100);
+      Supa.getClient()
+        .rpc("rpc_status_qr_penerima", { p_transaksi_ids: ids })
+        .then(function (res) {
+          if (!res.error && Array.isArray(res.data)) {
+            const nextMap = {};
+            res.data.forEach(function (item) {
+              nextMap[item.transaksi_id] = item;
+            });
+            state.otpStatusMap = nextMap;
+            if (document.getElementById("st-root")) render();
+          }
+        })
+        .catch(function () {});
+    }
 
     function loadReadyList() {
       if (!Supa.isConfigured()) return;
@@ -45,7 +119,7 @@
       render();
       Supa.getClient()
         .from("transaksi_stok")
-        .select("id, nomor_bukti, jenis, tujuan_cabang, status, catatan, created_at")
+        .select("id, nomor_bukti, jenis, tujuan_cabang, status, catatan, diajukan_oleh, created_at")
         .in("status", ["MENUNGGU_TERIMA"])
         .order("created_at", { ascending: false })
         .limit(20)
@@ -53,6 +127,7 @@
           state.listLoading = false;
           state.readyList = res && !res.error && res.data ? res.data : [];
           if (document.getElementById("st-root")) render();
+          loadOtpStatuses(state.readyList);
         });
     }
 
@@ -64,7 +139,7 @@
       const client = Supa.getClient();
       client
         .from("transaksi_stok")
-        .select("id, nomor_bukti, jenis, cabang_asal, tujuan_cabang, status, catatan, created_at")
+        .select("id, nomor_bukti, jenis, cabang_asal, tujuan_cabang, status, catatan, diajukan_oleh, created_at")
         .eq("nomor_bukti", nomorBukti)
         .maybeSingle()
         .then(function (res) {
@@ -111,14 +186,19 @@
 
     function confirmByTokenOrCode(rawCode) {
       if (state.confirming) return;
-      const tokenAtauKode = String(rawCode || "").trim();
+      const tokenAtauKode = normalizeScanInput(rawCode);
       if (!tokenAtauKode) {
-        UI.toast("Masukkan kode cadangan atau scan QR terlebih dahulu.", "warning");
+        UI.toast("Masukkan kode cadangan 6 digit atau scan PDF QR terlebih dahulu.", "warning");
         return;
       }
       if (!Supa.isConfigured()) {
         UI.toast("SUPABASE_ANON_KEY belum diisi pada js/config.js.", "error");
         return;
+      }
+
+      if (activeScanner) {
+        stopScannerQuietly();
+        state.scanning = false;
       }
 
       state.codeInput = tokenAtauKode;
@@ -133,7 +213,7 @@
         .then(function (rpcRes) {
           if (rpcRes.error) {
             state.confirming = false;
-            UI.toast("Verifikasi kode gagal: " + rpcRes.error.message, "error", 6000);
+            UI.toast("Verifikasi QR/kode gagal: " + rpcRes.error.message, "error", 6500);
             render();
             return;
           }
@@ -217,7 +297,7 @@
                       status_ttd: "GAGAL_TTD",
                       signed_url: null
                     };
-                    UI.toast("PDF gagal terbit. Stok dikembalikan & " + noBukti + " kembali ke Menunggu Terima. Minta Kepala Gudang perpanjang/buat QR baru.", "error", 7000);
+                    UI.toast("PDF gagal terbit. Stok dikembalikan & " + noBukti + " kembali ke Menunggu Terima. Minta penerima menerbitkan ulang PDF QR melalui OTP WA di Daftar Pengajuan.", "error", 7500);
                   } else {
                     state.doneResult = {
                       cancelled: false,
@@ -264,7 +344,6 @@
         });
     }
 
-
     function toggleCamera() {
       if (state.scanning) {
         stopScannerQuietly().then(function () {
@@ -301,7 +380,7 @@
                 render();
                 return;
               }
-              state.codeInput = String(decodedText || "").trim();
+              state.codeInput = normalizeScanInput(decodedText);
               render();
               if (!state.codeInput) {
                 UI.toast("QR terbaca kosong. Coba scan ulang atau masukkan kode manual.", "warning", 3500);
@@ -323,6 +402,7 @@
 
     function render() {
       const dr = state.doneResult;
+      const isSelfPreview = Boolean(state.previewTrx && state.previewTrx.diajukan_oleh && state.previewTrx.diajukan_oleh === profile.user_id);
       container.innerHTML =
         '<div id="st-root">' +
           (dr
@@ -333,7 +413,7 @@
                         '<div style="font-weight:800;color:var(--rose-text);">Dikembalikan ke Menunggu Terima</div>' +
                         '<div class="mono" style="font-size:13px;">No. Bukti: <strong>' + UI.escapeHtml(dr.nomor_bukti) + '</strong></div>' +
                         '<div class="text-sm mt-2" style="color:var(--rose-text);">PDF gagal terbit: ' + UI.escapeHtml(dr.pdf_error || "-") + '</div>' +
-                        '<div class="text-sm mt-1" style="color:var(--slate-700);">Stok telah dikembalikan otomatis dan dicatat ke buku besar mutasi. Tidak perlu pengajuan ulang - minta Kepala Gudang membuat/memperpanjang QR baru di menu Siapkan / Packing.</div>' +
+                        '<div class="text-sm mt-1" style="color:var(--slate-700);">Stok telah dikembalikan otomatis dan dicatat ke buku besar mutasi. Tidak perlu pengajuan ulang &mdash; minta penerima menerbitkan ulang PDF QR melalui OTP WA di menu Daftar Pengajuan.</div>' +
                       '</div>' +
                       '<div class="flex flex-wrap gap-2">' +
                         '<button type="button" class="btn btn-outline btn-sm" id="st-go-arsip">Buka Arsip</button>' +
@@ -361,14 +441,14 @@
             : '') +
           '<div class="card">' +
             '<div class="card-header">' +
-              '<div><h3 class="card-title">Scan QR / Kode Serah-Terima</h3><p class="card-sub">Masukkan token QR atau kode cadangan dari Kepala Gudang</p></div>' +
+              '<div><h3 class="card-title">Scan QR / Kode Serah-Terima</h3><p class="card-sub">Pindai PDF QR atau ketik kode cadangan 6 digit dari staf penerima (setelah OTP WA terverifikasi)</p></div>' +
               '<button type="button" class="btn btn-sm ' + (state.scanning ? 'btn-danger' : 'btn-outline') + '" id="st-btn-cam">' +
                 UI.icon("qr") + '<span>' + (state.scanning ? "Hentikan Kamera" : "Mulai Kamera") + '</span>' +
               '</button>' +
             '</div>' +
             (state.scanning ? '<div id="st-qr-reader" class="scanner-viewport" style="margin-bottom:12px;"></div>' : '') +
             '<div class="flex gap-2 flex-wrap">' +
-              '<input id="st-code-input" class="form-control mono" style="flex:1;min-width:210px;" type="text" value="' + UI.escapeHtml(state.codeInput) + '" placeholder="Scan QR, tempel token, atau ketik kode cadangan">' +
+              '<input id="st-code-input" class="form-control mono" style="flex:1;min-width:210px;" type="text" value="' + UI.escapeHtml(state.codeInput) + '" placeholder="Scan QR, tempel token, atau ketik kode 6 digit (spasi otomatis dihapus)">' +
               '<button type="button" class="btn btn-primary" id="st-btn-confirm"' + (state.confirming ? ' disabled' : '') + '>' +
                 (state.confirming ? '<span class="spinner spinner-sm"></span><span>Memvalidasi...</span>' : UI.icon("check") + '<span>Konfirmasi Terima</span>') +
               '</button>' +
@@ -377,14 +457,17 @@
           (state.previewLoading
             ? '<div class="card">' + UI.renderLoading("Memuat preview barang...") + '</div>'
             : state.previewTrx
-              ? '<div class="card" style="border-color:var(--emerald-500);">' +
+              ? '<div class="card" style="border-color:' + (isSelfPreview ? 'var(--amber-border,#f59e0b)' : 'var(--emerald-500)') + ';">' +
                   '<div class="card-header">' +
                     '<div>' +
                       '<h3 class="card-title">Preview: ' + UI.escapeHtml(state.previewTrx.nomor_bukti) + '</h3>' +
-                      '<p class="card-sub">Tujuan: ' + UI.escapeHtml(state.previewTrx.tujuan_cabang) + ' | Ketik kode cadangan di kolom atas untuk mengonfirmasi terima</p>' +
+                      '<p class="card-sub">Tujuan: ' + UI.escapeHtml(state.previewTrx.tujuan_cabang) + ' | Pindai QR atau ketik kode 6 digit penerima untuk konfirmasi serah-terima</p>' +
                     '</div>' +
                     UI.renderStatusBadge(state.previewTrx.status) +
                   '</div>' +
+                  (isSelfPreview
+                    ? '<div class="alert-banner" style="background:var(--amber-bg,#fffbeb);border:1px solid var(--amber-border,#f59e0b);color:#92400e;margin-bottom:10px;">Anda adalah pengaju transaksi ini. Sesuai aturan 2 pihak, QR wajib dipindai oleh akun Kepala Gudang / Owner lain.</div>'
+                    : '') +
                   '<div class="table-wrap"><table class="data-table">' +
                     '<thead><tr><th>Barang</th><th>Diminta</th><th>Fisik Siap</th></tr></thead>' +
                     '<tbody>' +
@@ -409,13 +492,19 @@
             (state.listLoading
               ? UI.renderLoading("Memuat daftar...")
               : state.readyList.length === 0
-                ? UI.renderEmpty("Belum ada barang menunggu serah-terima", "Setelah Kepala Gudang menyelesaikan Packing & membuat kode, daftar akan muncul di sini.")
+                ? UI.renderEmpty("Belum ada barang menunggu serah-terima", "Setelah barang disiapkan (Menunggu Terima), daftar akan muncul di sini sambil menunggu penerima memverifikasi OTP WA.")
                 : '<div style="display:flex;flex-direction:column;gap:8px;">' +
                     state.readyList.map(function (r) {
+                      const isSelfRow = Boolean(r.diajukan_oleh && r.diajukan_oleh === profile.user_id);
+                      const otpBadge = renderOtpBadgeHtml(state.otpStatusMap[r.id]);
                       return (
-                        '<button type="button" class="btn btn-outline" data-st-pick="' + UI.escapeHtml(r.nomor_bukti) + '" style="justify-content:space-between;width:100%;text-align:left;">' +
+                        '<button type="button" class="btn btn-outline" data-st-pick="' + UI.escapeHtml(r.nomor_bukti) + '" style="justify-content:space-between;width:100%;text-align:left;gap:8px;flex-wrap:wrap;">' +
                           '<span><strong class="mono">' + UI.escapeHtml(r.nomor_bukti) + '</strong><br><span class="text-sm" style="color:var(--slate-600);">Tujuan: ' + UI.escapeHtml(r.tujuan_cabang) + '</span></span>' +
-                          UI.renderStatusBadge(r.status) +
+                          '<span class="flex flex-wrap gap-2 items-center">' +
+                            (isSelfRow ? '<span class="badge badge-amber">Pengajuan Anda</span>' : '') +
+                            otpBadge +
+                            UI.renderStatusBadge(r.status) +
+                          '</span>' +
                         '</button>'
                       );
                     }).join("") +

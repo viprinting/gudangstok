@@ -1,4 +1,4 @@
-/* View Pengajuan Barang Keluar & Kirim Draft Telegram */
+/* View Pengajuan Barang Keluar, Kirim Draft Telegram & OTP WA PDF QR Penerima */
 (function () {
   "use strict";
 
@@ -35,13 +35,68 @@
     };
   }
 
+  function toMs(iso) {
+    if (!iso) return 0;
+    const t = new Date(iso).getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+
+  function formatCountdown(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    if (s >= 3600) {
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      return h + "j " + (m < 10 ? "0" : "") + m + "m " + (r < 10 ? "0" : "") + r + "d";
+    }
+    if (s >= 60) {
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return m + ":" + (r < 10 ? "0" : "") + r;
+    }
+    return s + " dtk";
+  }
+
+  function extractEdgePayload(res) {
+    return res && res.data && typeof res.data === "object" ? res.data : {};
+  }
+
+  function extractEdgeError(res, fallback) {
+    const d = extractEdgePayload(res);
+    return d.error || (res && res.error) || d.message || fallback;
+  }
+
+  function downloadBase64Pdf(base64, filename) {
+    const clean = String(base64 || "").replace(/\s+/g, "");
+    if (!clean) throw new Error("Data PDF kosong dari server.");
+    const binStr = atob(clean);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i) & 0xff;
+    }
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "QR_SERAH.pdf";
+    a.rel = "noopener";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      try { document.body.removeChild(a); } catch (e) {}
+      try { URL.revokeObjectURL(url); } catch (e) {}
+    }, 10000);
+  }
+
   function renderPengajuanView(container, ctx) {
     const profile = ctx.profile;
     const isMgr = Auth.isManager();
     const defaultCabang = profile.cabang || CFG.DEFAULT_CABANG || "blimi";
+    const initialTab = ctx.params && ctx.params.tab === "daftar" ? "daftar" : "buat";
 
     const state = {
-      activeTab: "buat",
+      activeTab: initialTab,
       catalog: [],
       catalogLoaded: false,
       catalogError: null,
@@ -56,14 +111,108 @@
       listRows: [],
       listLoading: false,
       listError: null,
-      statusFilter: "SEMUA"
+      statusFilter: "SEMUA",
+      otpMap: {},
+      otpLoading: false,
+      otpDrafts: {},
+      otpBusy: {},
+      otpErrors: {}
     };
+
+    let otpTickTimer = null;
+
+    function stopOtpTicker() {
+      if (otpTickTimer) {
+        clearInterval(otpTickTimer);
+        otpTickTimer = null;
+      }
+    }
+
+    function onHashChangeOtp() {
+      if (!document.getElementById("pj-root")) {
+        stopOtpTicker();
+        window.removeEventListener("hashchange", onHashChangeOtp);
+      }
+    }
+    window.addEventListener("hashchange", onHashChangeOtp);
+
+    function findListRowById(trxId) {
+      for (let i = 0; i < state.listRows.length; i++) {
+        if (state.listRows[i].id === trxId) return state.listRows[i];
+      }
+      return null;
+    }
 
     function findCatalogById(id) {
       for (let i = 0; i < state.catalog.length; i++) {
         if (state.catalog[i].id === id) return state.catalog[i];
       }
       return null;
+    }
+
+    function updateOtpCountdownsOnly() {
+      const root = document.getElementById("pj-root");
+      if (!root || state.activeTab !== "daftar") {
+        stopOtpTicker();
+        return;
+      }
+      const now = Date.now();
+      let needPanelRefreshIds = [];
+
+      root.querySelectorAll("[data-pj-cd-otp]").forEach(function (el) {
+        const expMs = Number(el.getAttribute("data-pj-cd-otp") || 0);
+        const rem = Math.max(0, Math.ceil((expMs - now) / 1000));
+        el.textContent = rem > 0 ? formatCountdown(rem) : "Kedaluwarsa";
+        if (rem === 0 && el.getAttribute("data-pj-expired") !== "1") {
+          el.setAttribute("data-pj-expired", "1");
+          const tid = el.getAttribute("data-pj-trx");
+          if (tid) needPanelRefreshIds.push(tid);
+        }
+      });
+
+      root.querySelectorAll("[data-pj-cd-qr]").forEach(function (el) {
+        const expMs = Number(el.getAttribute("data-pj-cd-qr") || 0);
+        const rem = Math.max(0, Math.ceil((expMs - now) / 1000));
+        el.textContent = rem > 0 ? formatCountdown(rem) : "Kedaluwarsa";
+        if (rem === 0 && el.getAttribute("data-pj-expired") !== "1") {
+          el.setAttribute("data-pj-expired", "1");
+          const tid = el.getAttribute("data-pj-trx");
+          if (tid) needPanelRefreshIds.push(tid);
+        }
+      });
+
+      root.querySelectorAll("[data-pj-cd-cool]").forEach(function (btn) {
+        const coolMs = Number(btn.getAttribute("data-pj-cd-cool") || 0);
+        const tid = btn.getAttribute("data-pj-send-otp");
+        const rem = Math.max(0, Math.ceil((coolMs - now) / 1000));
+        const baseLbl = btn.getAttribute("data-pj-label") || "Kirim Ulang OTP WA";
+        if (rem > 0) {
+          btn.disabled = true;
+          btn.textContent = baseLbl + " (" + rem + " dtk)";
+        } else if (btn.getAttribute("data-pj-cool-done") !== "1") {
+          btn.setAttribute("data-pj-cool-done", "1");
+          btn.textContent = baseLbl;
+          if (!tid || !state.otpBusy[tid]) btn.disabled = false;
+        }
+      });
+
+      if (needPanelRefreshIds.length > 0) {
+        const uniq = {};
+        needPanelRefreshIds.forEach(function (id) {
+          if (!uniq[id]) {
+            uniq[id] = true;
+            refreshSingleOtpPanel(id, true);
+          }
+        });
+      }
+    }
+
+    function ensureOtpTicker() {
+      stopOtpTicker();
+      if (state.activeTab !== "daftar" || !document.getElementById("pj-root")) return;
+      const hasWaiting = state.listRows.some(function (r) { return r.status === "MENUNGGU_TERIMA"; });
+      if (!hasWaiting) return;
+      otpTickTimer = setInterval(updateOtpCountdownsOnly, 1000);
     }
 
     function addItemToCart(item) {
@@ -120,7 +269,57 @@
         });
     }
 
+    function loadOtpStatuses(targetIds, skipIfFocused) {
+      if (!Supa.isConfigured()) return Promise.resolve();
+      const ids = (targetIds || state.listRows.filter(function (r) {
+        return r.status === "MENUNGGU_TERIMA";
+      }).map(function (r) {
+        return r.id;
+      })).slice(0, 100);
+
+      if (ids.length === 0) {
+        state.otpLoading = false;
+        stopOtpTicker();
+        return Promise.resolve();
+      }
+
+      if (!targetIds) state.otpLoading = true;
+      return Supa.getClient()
+        .rpc("rpc_status_qr_penerima", { p_transaksi_ids: ids })
+        .then(function (res) {
+          state.otpLoading = false;
+          if (!res.error && Array.isArray(res.data)) {
+            const seen = {};
+            res.data.forEach(function (row) {
+              state.otpMap[row.transaksi_id] = row;
+              seen[row.transaksi_id] = true;
+            });
+            ids.forEach(function (id) {
+              if (!seen[id] && state.otpMap[id]) {
+                delete state.otpMap[id];
+              }
+            });
+          }
+          if (document.getElementById("pj-root") && state.activeTab === "daftar") {
+            ids.forEach(function (id) {
+              refreshSingleOtpPanel(id, Boolean(skipIfFocused));
+            });
+            ensureOtpTicker();
+          }
+        })
+        .catch(function () {
+          state.otpLoading = false;
+          if (document.getElementById("pj-root") && state.activeTab === "daftar") {
+            ids.forEach(function (id) {
+              refreshSingleOtpPanel(id, Boolean(skipIfFocused));
+            });
+            ensureOtpTicker();
+          }
+        });
+    }
+
     function loadList() {
+      stopOtpTicker();
       if (!Supa.isConfigured()) {
         state.listError = "SUPABASE_ANON_KEY belum diisi pada js/config.js.";
         if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
@@ -152,8 +351,390 @@
         } else {
           state.listRows = res.data || [];
         }
+        const waitingIds = state.listRows.filter(function (r) {
+          return r.status === "MENUNGGU_TERIMA";
+        }).map(function (r) { return r.id; });
+        state.otpLoading = waitingIds.length > 0;
         if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
+        if (waitingIds.length > 0) loadOtpStatuses(waitingIds, false);
       });
+    }
+
+    function callOtpEdge(trxId, payload) {
+      return Supa.callEdgeFunction("otp-serah-terima", {
+        body: Object.assign({ transaksi_id: trxId }, payload)
+      }).catch(function (err) {
+        return {
+          ok: false,
+          error: (err && err.message) || "Koneksi ke server OTP terputus.",
+          data: null
+        };
+      });
+    }
+
+    function triggerSendOtp(trxId, skipConfirm) {
+      if (state.otpBusy[trxId]) return;
+      const curOtp = state.otpMap[trxId];
+      const qrActive = curOtp && curOtp.otp_state === "SIAP_UNDUH" && toMs(curOtp.qr_expires_at) > Date.now();
+
+      const execute = function () {
+        state.otpBusy[trxId] = "send";
+        state.otpErrors[trxId] = "";
+        refreshSingleOtpPanel(trxId, false);
+
+        callOtpEdge(trxId, { action: "send_otp" }).then(function (res) {
+          const d = extractEdgePayload(res);
+          state.otpBusy[trxId] = null;
+
+          if (!res.ok || d.ok === false) {
+            const errMsg = extractEdgeError(res, "Gagal mengirim kode OTP WA.");
+            state.otpErrors[trxId] = errMsg;
+            if (d.error_code === "OTP_COOLDOWN") {
+              const prev = state.otpMap[trxId] || { transaksi_id: trxId, otp_state: "BELUM_OTP" };
+              const coolUntil = d.cooldown_until || (
+                typeof d.retry_after_sec === "number"
+                  ? new Date(Date.now() + d.retry_after_sec * 1000).toISOString()
+                  : prev.cooldown_until
+              );
+              state.otpMap[trxId] = Object.assign({}, prev, { cooldown_until: coolUntil });
+            }
+            UI.toast(errMsg, "error", 5500);
+            refreshSingleOtpPanel(trxId, false);
+            loadOtpStatuses([trxId], true);
+            return;
+          }
+
+          state.otpDrafts[trxId] = "";
+          state.otpErrors[trxId] = "";
+          state.otpMap[trxId] = Object.assign({}, state.otpMap[trxId] || {}, {
+            transaksi_id: trxId,
+            is_penerima_berhak: true,
+            otp_state: "MENUNGGU_OTP",
+            no_wa_masked: d.no_wa_masked || "",
+            otp_sent_at: d.sent_at || new Date().toISOString(),
+            otp_expires_at: d.otp_expires_at || null,
+            cooldown_until: d.cooldown_until || null,
+            attempt_count: 0,
+            max_attempts: d.max_attempts || 5,
+            verified_at: null,
+            qr_expires_at: null
+          });
+          UI.toast(
+            "OTP WA terkirim ke " + (d.no_wa_masked || "nomor Anda") + " (berlaku 3 menit).",
+            "success",
+            4500
+          );
+          refreshSingleOtpPanel(trxId, false);
+          ensureOtpTicker();
+          const inp = document.querySelector('[data-pj-otp-input="' + trxId + '"]');
+          if (inp) inp.focus();
+          loadOtpStatuses([trxId], true);
+        });
+      };
+
+      if (qrActive && !skipConfirm) {
+        UI.confirmModal({
+          title: "Kirim OTP Baru & Ganti PDF QR?",
+          htmlMessage:
+            "<p>PDF QR sebelumnya masih aktif. Jika Anda meminta OTP baru, <strong>PDF QR lama langsung hangus</strong> dan tidak bisa di-scan lagi.</p>",
+          confirmText: "Ya, Kirim OTP Baru"
+        }).then(function (yes) {
+          if (yes) execute();
+        });
+        return;
+      }
+      execute();
+    }
+
+    function triggerVerifyOtp(trxId) {
+      if (state.otpBusy[trxId]) return;
+      const code = String(state.otpDrafts[trxId] || "").replace(/\D+/g, "");
+      if (!/^[0-9]{6}$/.test(code)) {
+        state.otpErrors[trxId] = "Masukkan tepat 6 angka kode OTP dari WhatsApp.";
+        UI.toast(state.otpErrors[trxId], "warning", 3500);
+        refreshSingleOtpPanel(trxId, false);
+        const inp = document.querySelector('[data-pj-otp-input="' + trxId + '"]');
+        if (inp) inp.focus();
+        return;
+      }
+
+      state.otpBusy[trxId] = "verify";
+      state.otpErrors[trxId] = "";
+      refreshSingleOtpPanel(trxId, false);
+
+      callOtpEdge(trxId, { action: "verify_otp", otp_code: code }).then(function (res) {
+        const d = extractEdgePayload(res);
+        state.otpBusy[trxId] = null;
+
+        if (!res.ok || d.ok === false || !d.pdf_base64) {
+          const errMsg = extractEdgeError(res, "Verifikasi OTP gagal.");
+          state.otpErrors[trxId] = errMsg;
+          if (d.error_code === "OTP_INVALID" && typeof d.remaining_attempts === "number" && state.otpMap[trxId]) {
+            const maxA = state.otpMap[trxId].max_attempts || 5;
+            state.otpMap[trxId] = Object.assign({}, state.otpMap[trxId], {
+              attempt_count: Math.max(0, maxA - d.remaining_attempts)
+            });
+          }
+          UI.toast(errMsg, "error", 5500);
+          refreshSingleOtpPanel(trxId, false);
+          loadOtpStatuses([trxId], true);
+          return;
+        }
+
+        let dlOk = true;
+        try {
+          downloadBase64Pdf(d.pdf_base64, d.filename || "QR_SERAH.pdf");
+        } catch (dlErr) {
+          dlOk = false;
+          state.otpErrors[trxId] = "OTP valid, tetapi unduhan otomatis gagal (" + dlErr.message + "). Tekan Unduh Ulang PDF QR.";
+        }
+
+        state.otpDrafts[trxId] = "";
+        if (dlOk) state.otpErrors[trxId] = "";
+        state.otpMap[trxId] = Object.assign({}, state.otpMap[trxId] || {}, {
+          transaksi_id: trxId,
+          is_penerima_berhak: true,
+          otp_state: "SIAP_UNDUH",
+          no_wa_masked: d.no_wa_masked || (state.otpMap[trxId] && state.otpMap[trxId].no_wa_masked) || "",
+          verified_at: d.verified_at || new Date().toISOString(),
+          qr_expires_at: d.qr_expires_at || null,
+          download_count: d.download_count || 1
+        });
+        UI.toast(
+          dlOk
+            ? "OTP valid! PDF QR (" + (d.filename || "QR_SERAH.pdf") + ") otomatis diunduh."
+            : "OTP valid! Tekan Unduh Ulang PDF QR untuk menyimpan file.",
+          dlOk ? "success" : "warning",
+          5500
+        );
+        refreshSingleOtpPanel(trxId, false);
+        ensureOtpTicker();
+        loadOtpStatuses([trxId], true);
+      });
+    }
+
+    function triggerDownloadPdf(trxId) {
+      if (state.otpBusy[trxId]) return;
+      state.otpBusy[trxId] = "download";
+      state.otpErrors[trxId] = "";
+      refreshSingleOtpPanel(trxId, false);
+
+      callOtpEdge(trxId, { action: "download_pdf" }).then(function (res) {
+        const d = extractEdgePayload(res);
+        state.otpBusy[trxId] = null;
+
+        if (!res.ok || d.ok === false || !d.pdf_base64) {
+          const errMsg = extractEdgeError(res, "Gagal mengunduh ulang PDF QR.");
+          state.otpErrors[trxId] = errMsg;
+          UI.toast(errMsg, "error", 5500);
+          refreshSingleOtpPanel(trxId, false);
+          loadOtpStatuses([trxId], true);
+          return;
+        }
+
+        try {
+          downloadBase64Pdf(d.pdf_base64, d.filename || "QR_SERAH.pdf");
+          state.otpErrors[trxId] = "";
+          if (state.otpMap[trxId]) {
+            state.otpMap[trxId] = Object.assign({}, state.otpMap[trxId], {
+              download_count: d.download_count || ((state.otpMap[trxId].download_count || 0) + 1)
+            });
+          }
+          UI.toast("PDF QR berhasil diunduh ulang.", "success", 3600);
+        } catch (dlErr) {
+          state.otpErrors[trxId] = "Gagal menyimpan PDF di browser: " + dlErr.message;
+          UI.toast(state.otpErrors[trxId], "error", 5000);
+        }
+        refreshSingleOtpPanel(trxId, false);
+        loadOtpStatuses([trxId], true);
+      });
+    }
+
+    function buildOtpPanelHtml(r) {
+      if (!r || r.status !== "MENUNGGU_TERIMA") return "";
+      const isRecipient = Boolean(r.diajukan_oleh && r.diajukan_oleh === profile.user_id);
+      const otp = state.otpMap[r.id] || null;
+      const now = Date.now();
+      const busy = state.otpBusy[r.id] || null;
+      const errMsg = state.otpErrors[r.id] || "";
+
+      if (!isRecipient) {
+        if (state.otpLoading && !otp) {
+          return '<div class="text-sm" style="margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);background:#f8fafc;border:1px solid var(--border-soft,#e2e8f0);color:var(--slate-600);">Memeriksa status OTP/QR penerima...</div>';
+        }
+        const stView = (otp && otp.otp_state) || "BELUM_OTP";
+        const qrExpMsV = toMs(otp && otp.qr_expires_at);
+        const otpExpMsV = toMs(otp && otp.otp_expires_at);
+        if (stView === "SIAP_UNDUH" && qrExpMsV > now) {
+          return (
+            '<div class="text-sm" style="margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--emerald-50,#ecfdf5);border:1px solid var(--emerald-500,#10b981);color:var(--emerald-900,#064e3b);">' +
+              '<strong>PDF QR Penerima Aktif</strong> &middot; Berlaku s/d ' + UI.escapeHtml(UI.formatWitaDateTime(otp.qr_expires_at)) +
+              ' (<span data-pj-cd-qr="' + qrExpMsV + '" data-pj-trx="' + UI.escapeHtml(r.id) + '">' + formatCountdown((qrExpMsV - now) / 1000) + '</span>)' +
+              (otp.download_count ? ' &middot; Unduh ' + UI.escapeHtml(String(otp.download_count)) + 'x' : '') +
+            '</div>'
+          );
+        }
+        if (stView === "MENUNGGU_OTP" && otpExpMsV > now) {
+          return (
+            '<div class="text-sm" style="margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--amber-bg,#fffbeb);border:1px solid var(--amber-border,#f59e0b);color:#92400e;">' +
+              '<strong>Menunggu Penerima Input OTP WA</strong> (<span data-pj-cd-otp="' + otpExpMsV + '" data-pj-trx="' + UI.escapeHtml(r.id) + '">' + formatCountdown((otpExpMsV - now) / 1000) + '</span>)' +
+            '</div>'
+          );
+        }
+        if (stView === "OTP_KEDALUWARSA" || (stView === "SIAP_UNDUH" && qrExpMsV <= now) || (stView === "MENUNGGU_OTP" && otpExpMsV <= now)) {
+          return (
+            '<div class="text-sm" style="margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--rose-bg,#fff1f2);border:1px solid var(--rose-border,#fecdd3);color:var(--rose-text,#9f1239);">' +
+              'OTP/QR penerima sudah kedaluwarsa. Minta penerima mengirim ulang OTP WA.' +
+            '</div>'
+          );
+        }
+        return (
+          '<div class="text-sm" style="margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);background:#f8fafc;border:1px solid var(--border-soft,#e2e8f0);color:var(--slate-600);">' +
+            'Menunggu penerima meminta OTP WA &amp; mengunduh PDF QR.' +
+          '</div>'
+        );
+      }
+
+      // Panel interaktif khusus penerima / pengaju transaksi
+      if (state.otpLoading && !otp) {
+        return '<div class="text-sm" style="margin-top:10px;padding:10px;border-radius:var(--radius-sm);background:#f8fafc;border:1px solid var(--border-soft,#e2e8f0);color:var(--slate-600);">Memuat status OTP WA &amp; PDF QR...</div>';
+      }
+
+      const rawState = (otp && otp.otp_state) || "BELUM_OTP";
+      const coolMs = toMs(otp && otp.cooldown_until);
+      const coolRem = Math.max(0, Math.ceil((coolMs - now) / 1000));
+      const otpExpMs = toMs(otp && otp.otp_expires_at);
+      const otpRem = Math.max(0, Math.ceil((otpExpMs - now) / 1000));
+      const qrExpMs = toMs(otp && otp.qr_expires_at);
+      const qrRem = Math.max(0, Math.ceil((qrExpMs - now) / 1000));
+
+      const isQrActive = rawState === "SIAP_UNDUH" && qrExpMs > 0 && qrRem > 0;
+      const isWaitingOtp = rawState === "MENUNGGU_OTP" && otpExpMs > 0 && otpRem > 0;
+      const isExpired = rawState === "OTP_KEDALUWARSA" ||
+        (rawState === "MENUNGGU_OTP" && otpExpMs > 0 && otpRem === 0) ||
+        (rawState === "SIAP_UNDUH" && qrExpMs > 0 && qrRem === 0);
+
+      const errHtml = errMsg
+        ? '<div class="text-sm mt-2" style="color:var(--rose-text,#9f1239);font-weight:600;">' + UI.escapeHtml(errMsg) + '</div>'
+        : '';
+
+      if (isQrActive) {
+        const resendLabel = "Kirim OTP Baru (Ganti QR)";
+        return (
+          '<div style="margin-top:10px;padding:11px;border-radius:var(--radius-sm);background:var(--emerald-50,#ecfdf5);border:1px solid var(--emerald-500,#10b981);">' +
+            '<div class="flex items-center justify-between flex-wrap gap-2">' +
+              '<strong style="font-size:12.5px;color:var(--emerald-900,#064e3b);">OTP WA Terverifikasi &mdash; PDF QR Siap</strong>' +
+              '<span class="badge badge-emerald" data-pj-cd-qr="' + qrExpMs + '" data-pj-trx="' + UI.escapeHtml(r.id) + '">' + formatCountdown(qrRem) + '</span>' +
+            '</div>' +
+            '<div class="text-sm mt-1" style="color:var(--emerald-800,#065f46);">' +
+              'WA: <strong>' + UI.escapeHtml(otp.no_wa_masked || "-") + '</strong> &middot; ' +
+              'Berlaku s/d ' + UI.escapeHtml(UI.formatWitaDateTime(otp.qr_expires_at)) + ' &middot; ' +
+              'Diunduh ' + UI.escapeHtml(String(otp.download_count || 1)) + 'x' +
+            '</div>' +
+            '<div class="text-sm mt-1" style="color:var(--slate-700);">' +
+              (isMgr
+                ? 'Karena Anda pengaju transaksi ini, minta Kepala Gudang/Owner lain memindai QR Anda.'
+                : 'Tunjukkan PDF QR (atau kode cadangan 6 digit di PDF) ke Kepala Gudang saat pengambilan. QR hangus sekali pakai.') +
+            '</div>' +
+            '<div class="flex flex-wrap gap-2 mt-2">' +
+              '<button type="button" class="btn btn-primary btn-sm" data-pj-dl-pdf="' + UI.escapeHtml(r.id) + '"' + (busy ? ' disabled' : '') + '>' +
+                (busy === "download" ? '<span class="spinner spinner-sm"></span><span>Mengunduh...</span>' : 'Unduh Ulang PDF QR') +
+              '</button>' +
+              '<button type="button" class="btn btn-outline btn-sm" data-pj-send-otp="' + UI.escapeHtml(r.id) + '" data-pj-label="' + resendLabel + '"' + (coolRem > 0 ? ' data-pj-cd-cool="' + coolMs + '"' : '') + ((busy || coolRem > 0) ? ' disabled' : '') + '>' +
+                (busy === "send" ? 'Mengirim...' : (coolRem > 0 ? resendLabel + ' (' + coolRem + ' dtk)' : resendLabel)) +
+              '</button>' +
+            '</div>' +
+            errHtml +
+          '</div>'
+        );
+      }
+
+      if (isWaitingOtp) {
+        const draftVal = state.otpDrafts[r.id] || "";
+        const resendLabel = "Kirim Ulang OTP WA";
+        const attempts = Number(otp.attempt_count || 0);
+        const maxAtt = Number(otp.max_attempts || 5);
+        return (
+          '<div style="margin-top:10px;padding:11px;border-radius:var(--radius-sm);background:var(--amber-bg,#fffbeb);border:1px solid var(--amber-border,#f59e0b);">' +
+            '<div class="flex items-center justify-between flex-wrap gap-2">' +
+              '<strong style="font-size:12.5px;color:#92400e;">Masukkan Kode OTP WhatsApp</strong>' +
+              '<span class="badge badge-amber" data-pj-cd-otp="' + otpExpMs + '" data-pj-trx="' + UI.escapeHtml(r.id) + '">' + formatCountdown(otpRem) + '</span>' +
+            '</div>' +
+            '<div class="text-sm mt-1" style="color:var(--slate-700);">' +
+              'Dikirim ke <strong>' + UI.escapeHtml(otp.no_wa_masked || "-") + '</strong> &middot; ' +
+              'Berlaku s/d ' + UI.escapeHtml(UI.formatWitaDateTime(otp.otp_expires_at)) + ' &middot; ' +
+              'Salah: ' + attempts + '/' + maxAtt +
+            '</div>' +
+            '<div class="flex flex-wrap gap-2 mt-2 items-center">' +
+              '<input type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" class="form-control mono" data-pj-otp-input="' + UI.escapeHtml(r.id) + '" value="' + UI.escapeHtml(draftVal) + '" placeholder="6 digit OTP" style="width:140px;min-height:38px;text-align:center;font-weight:800;letter-spacing:2px;"' + (busy ? ' disabled' : '') + '>' +
+              '<button type="button" class="btn btn-primary btn-sm" data-pj-verify-otp="' + UI.escapeHtml(r.id) + '"' + (busy ? ' disabled' : '') + '>' +
+                (busy === "verify" ? '<span class="spinner spinner-sm"></span><span>Memverifikasi...</span>' : 'Verifikasi &amp; Unduh PDF QR') +
+              '</button>' +
+              '<button type="button" class="btn btn-outline btn-sm" data-pj-send-otp="' + UI.escapeHtml(r.id) + '" data-pj-label="' + resendLabel + '"' + (coolRem > 0 ? ' data-pj-cd-cool="' + coolMs + '"' : '') + ((busy || coolRem > 0) ? ' disabled' : '') + '>' +
+                (busy === "send" ? 'Mengirim...' : (coolRem > 0 ? resendLabel + ' (' + coolRem + ' dtk)' : resendLabel)) +
+              '</button>' +
+            '</div>' +
+            errHtml +
+          '</div>'
+        );
+      }
+
+      const btnLabel = isExpired ? "Kirim Ulang OTP WA" : "Kirim OTP WA";
+      return (
+        '<div style="margin-top:10px;padding:11px;border-radius:var(--radius-sm);background:' + (isExpired ? 'var(--rose-bg,#fff1f2)' : '#f8fafc') + ';border:1px solid ' + (isExpired ? 'var(--rose-border,#fecdd3)' : 'var(--border-soft,#e2e8f0)') + ';">' +
+          '<div class="flex items-center justify-between flex-wrap gap-2">' +
+            '<div class="text-sm" style="color:' + (isExpired ? 'var(--rose-text,#9f1239)' : 'var(--slate-700)') + ';">' +
+              (isExpired
+                ? '<strong>OTP/QR sebelumnya kedaluwarsa atau hangus.</strong> Minta kode OTP WA baru untuk mengunduh PDF QR.'
+                : 'Barang sudah disiapkan. Verifikasi <strong>OTP WhatsApp</strong> (3 menit) untuk mengunduh PDF QR pengambilan.') +
+            '</div>' +
+            '<button type="button" class="btn btn-primary btn-sm" data-pj-send-otp="' + UI.escapeHtml(r.id) + '" data-pj-label="' + btnLabel + '"' + (coolRem > 0 ? ' data-pj-cd-cool="' + coolMs + '"' : '') + ((busy || coolRem > 0) ? ' disabled' : '') + '>' +
+              (busy === "send" ? '<span class="spinner spinner-sm"></span><span>Mengirim OTP...</span>' : (coolRem > 0 ? btnLabel + ' (' + coolRem + ' dtk)' : btnLabel)) +
+            '</button>' +
+          '</div>' +
+          errHtml +
+        '</div>'
+      );
+    }
+
+    function bindOtpPanelEvents(wrap, r) {
+      if (!wrap || !r) return;
+      const sendBtn = wrap.querySelector('[data-pj-send-otp="' + r.id + '"]');
+      if (sendBtn) {
+        sendBtn.addEventListener("click", function () { triggerSendOtp(r.id, false); });
+      }
+      const otpInp = wrap.querySelector('[data-pj-otp-input="' + r.id + '"]');
+      if (otpInp) {
+        otpInp.addEventListener("input", function (e) {
+          const digits = String(e.target.value || "").replace(/\D+/g, "").slice(0, 6);
+          if (e.target.value !== digits) e.target.value = digits;
+          state.otpDrafts[r.id] = digits;
+        });
+        otpInp.addEventListener("keydown", function (e) {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            triggerVerifyOtp(r.id);
+          }
+        });
+      }
+      const verBtn = wrap.querySelector('[data-pj-verify-otp="' + r.id + '"]');
+      if (verBtn) {
+        verBtn.addEventListener("click", function () { triggerVerifyOtp(r.id); });
+      }
+      const dlBtn = wrap.querySelector('[data-pj-dl-pdf="' + r.id + '"]');
+      if (dlBtn) {
+        dlBtn.addEventListener("click", function () { triggerDownloadPdf(r.id); });
+      }
+    }
+
+    function refreshSingleOtpPanel(trxId, skipIfFocused) {
+      const wrap = document.querySelector('[data-pj-otp-wrap="' + trxId + '"]');
+      if (!wrap) return;
+      if (skipIfFocused && document.activeElement && wrap.contains(document.activeElement)) return;
+      const r = findListRowById(trxId);
+      if (!r) return;
+      wrap.innerHTML = buildOtpPanelHtml(r);
+      bindOtpPanelEvents(wrap, r);
     }
 
     function sendDraftTelegram(transaksiId, format, btnEl) {
@@ -467,6 +1048,7 @@
     }
 
     function renderBuatTab(mount) {
+      stopOtpTicker();
       mount.innerHTML =
         renderLastResultBanner() +
         '<div class="card">' +
@@ -621,7 +1203,7 @@
                     state.listRows.map(function (r, idx) {
                       const canDraft = ["DIAJUKAN", "SIAP_DIAMBIL", "MENUNGGU_TERIMA"].indexOf(r.status) !== -1;
                       const canPack = isMgr && r.status === "DIAJUKAN";
-                      const canReceive = r.status === "SIAP_DIAMBIL" || r.status === "MENUNGGU_TERIMA";
+                      const canScan = isMgr && r.status === "MENUNGGU_TERIMA" && r.diajukan_oleh !== profile.user_id;
                       return (
                         '<div style="border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:12px;background:#ffffff;">' +
                           '<div class="flex items-center justify-between flex-wrap gap-2">' +
@@ -632,6 +1214,7 @@
                             "</div>" +
                             UI.renderStatusBadge(r.status) +
                           "</div>" +
+                          '<div data-pj-otp-wrap="' + UI.escapeHtml(r.id) + '">' + buildOtpPanelHtml(r) + "</div>" +
                           '<div class="flex flex-wrap gap-2 mt-3">' +
                             '<button type="button" class="btn btn-outline btn-sm" data-pj-detail="' + idx + '">Rincian Barang</button>' +
                             (canDraft
@@ -639,7 +1222,7 @@
                                 '<button type="button" class="btn btn-outline btn-sm" data-pj-draft-txt="' + UI.escapeHtml(r.id) + '">Draft Teks</button>'
                               : "") +
                             (canPack ? '<button type="button" class="btn btn-primary btn-sm" data-pj-go-pack="1">Proses Packing</button>' : "") +
-                            (canReceive ? '<button type="button" class="btn btn-primary btn-sm" data-pj-go-scan="1">Scan Terima</button>' : "") +
+                            (canScan ? '<button type="button" class="btn btn-primary btn-sm" data-pj-go-scan="1">Scan Terima</button>' : "") +
                           "</div>" +
                         "</div>"
                       );
@@ -675,6 +1258,13 @@
       mount.querySelectorAll("[data-pj-go-scan]").forEach(function (btn) {
         btn.addEventListener("click", function () { ctx.navigate("/serah-terima"); });
       });
+      state.listRows.forEach(function (r) {
+        if (r.status === "MENUNGGU_TERIMA") {
+          const wrap = mount.querySelector('[data-pj-otp-wrap="' + r.id + '"]');
+          if (wrap) bindOtpPanelEvents(wrap, r);
+        }
+      });
+      ensureOtpTicker();
     }
 
     function renderTabBody() {
@@ -699,6 +1289,7 @@
           state.activeTab = btn.getAttribute("data-pj-tab");
           renderShell();
           if (state.activeTab === "daftar") loadList();
+          else stopOtpTicker();
         });
       });
 
@@ -707,6 +1298,7 @@
 
     renderShell();
     loadCatalog(false);
+    if (state.activeTab === "daftar") loadList();
   }
 
   if (window.GudangApp && typeof window.GudangApp.registerView === "function") {
