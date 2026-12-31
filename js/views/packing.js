@@ -1,4 +1,4 @@
-/* View Siapkan / Packing - Kepala Gudang / Owner (via rpc_buat_atau_perpanjang_qr + QR SVG offline) */
+/* View Siapkan / Packing - Kepala Gudang / Owner (via rpc_simpan_siap_serah_terima; QR terbit setelah OTP WA penerima) */
 (function () {
   "use strict";
 
@@ -451,7 +451,6 @@
       selectedTrx: null,
       detailItems: [],
       detailLoading: false,
-      durasiDetik: 300,
       submitting: false,
       opnameSaving: false,
       readyCard: null
@@ -569,43 +568,61 @@
         });
       }
 
+      if (itemsPayload.length === 0) {
+        UI.toast("Daftar barang kosong, tidak ada qty fisik untuk disimpan.", "warning");
+        return;
+      }
+
       const trx = state.selectedTrx;
-      const isExtend = trx.status === "MENUNGGU_TERIMA";
+      const isUpdate = trx.status === "MENUNGGU_TERIMA";
       UI.confirmModal({
-        title: isExtend ? "Perpanjang / Buat Ulang QR?" : "Simpan Qty & Buat QR?",
-        message: "Transaksi " + trx.nomor_bukti + " akan diproses melalui RPC aman untuk menyimpan qty fisik dan menerbitkan QR serta kode cadangan 6 digit.",
-        confirmText: isExtend ? "Perpanjang QR" : "Simpan & Buat QR"
+        title: isUpdate ? "Simpan Revisi Qty Fisik?" : "Tandai Siap Serah-Terima?",
+        message: isUpdate
+          ? "Qty fisik untuk " + trx.nomor_bukti + " akan diperbarui. QR serah-terima tetap hanya terbit setelah penerima memverifikasi OTP WA (berlaku 3 menit)."
+          : "Qty fisik untuk " + trx.nomor_bukti + " akan disimpan dan status diubah menjadi Menunggu Terima. QR tidak dibuat di sini; QR hanya terbit setelah penerima memverifikasi OTP WA (berlaku 3 menit) di menu Pengajuan.",
+        confirmText: isUpdate ? "Simpan Revisi" : "Tandai Siap Diambil"
       }).then(function (yes) {
         if (!yes) return;
         state.submitting = true;
         render();
 
         Supa.getClient()
-          .rpc("rpc_buat_atau_perpanjang_qr", {
+          .rpc("rpc_simpan_siap_serah_terima", {
             p_transaksi_id: trx.id,
-            p_items_fisik: itemsPayload,
-            p_durasi_detik: Number(state.durasiDetik) || 300
+            p_items_fisik: itemsPayload
           })
-          .then(function (rpcRes) {
-            state.submitting = false;
-            if (rpcRes.error) {
-              UI.toast("Gagal membuat kode serah-terima: " + rpcRes.error.message, "error", 6000);
+          .then(
+            function (rpcRes) {
+              state.submitting = false;
+              if (rpcRes.error) {
+                UI.toast("Gagal menyimpan status siap serah-terima: " + rpcRes.error.message, "error", 6000);
+                render();
+                return;
+              }
+              const row = unwrapRpcRow(rpcRes.data) || {};
+              state.readyCard = {
+                transaksi_id: trx.id,
+                nomor_bukti: row.nomor_bukti || trx.nomor_bukti,
+                tujuan_cabang: trx.tujuan_cabang || "",
+                status: row.status || "MENUNGGU_TERIMA",
+                updated: isUpdate,
+                saved_at: new Date().toISOString()
+              };
+              state.selectedTrx = null;
+              UI.toast(
+                (isUpdate ? "Revisi qty fisik " : "Siap serah-terima ") + (row.nomor_bukti || trx.nomor_bukti) + " tersimpan. Menunggu penerima verifikasi OTP WA.",
+                "success",
+                4800
+              );
+              loadList();
+            },
+            function (err) {
+              state.submitting = false;
+              const msg = (err && err.message) ? err.message : "Koneksi terputus.";
+              UI.toast("Gagal menyimpan status siap serah-terima: " + msg, "error", 6000);
               render();
-              return;
             }
-            const row = unwrapRpcRow(rpcRes.data) || {};
-            state.readyCard = {
-              transaksi_id: trx.id,
-              nomor_bukti: trx.nomor_bukti,
-              token_mentah: row.token_mentah || "",
-              kode_cadangan: row.kode_cadangan || "",
-              expires_at: row.expires_at || null,
-              diperpanjang_count: Number(row.diperpanjang_count || 0)
-            };
-            state.selectedTrx = null;
-            UI.toast("QR serah-terima untuk " + trx.nomor_bukti + " siap di-scan!", "success", 3800);
-            loadList();
-          });
+          );
       });
     }
 
@@ -885,8 +902,7 @@
       ];
 
       const rc = state.readyCard;
-      const qrPayload = rc ? (rc.token_mentah ? "GUDANG:TX:" + rc.token_mentah : rc.kode_cadangan) : "";
-      const canScan = Boolean(window.GudangAuth && window.GudangAuth.hasRole(["staf", "owner"]));
+      const canScan = Boolean(window.GudangAuth && window.GudangAuth.hasRole(["kepala_gudang", "owner"]));
       const canOpname = Boolean(window.GudangAuth && window.GudangAuth.hasRole(["kepala_gudang", "owner"]));
       const shortCount = countShortItems();
 
@@ -896,45 +912,23 @@
             ? '<div class="card" style="border-color:var(--emerald-500);background:var(--emerald-50);margin-bottom:14px;">' +
                 '<div class="flex items-center justify-between flex-wrap gap-2">' +
                   '<div>' +
-                    '<div style="font-weight:800;color:var(--emerald-900);">QR &amp; Kode Serah-Terima Aktif (' + UI.escapeHtml(rc.nomor_bukti) + ')</div>' +
-                    '<div class="text-sm" style="color:var(--emerald-800);margin-top:2px;">Berlaku sisa: <strong class="mono" id="pk-countdown">' + UI.escapeHtml(formatRemaining(rc.expires_at)) + '</strong>' +
-                      (rc.expires_at ? ' (s.d. ' + UI.escapeHtml(UI.formatWitaDateTime(rc.expires_at)) + ')' : '') +
-                      ' | Diperpanjang: ' + UI.escapeHtml(String(rc.diperpanjang_count)) + 'x</div>' +
+                    '<div style="font-weight:800;color:var(--emerald-900);">' +
+                      (rc.updated ? 'Revisi Qty Fisik Tersimpan' : 'Siap Serah-Terima') +
+                      ' (' + UI.escapeHtml(rc.nomor_bukti) + ')' +
+                    '</div>' +
+                    '<div class="text-sm" style="color:var(--emerald-800);margin-top:2px;">' +
+                      'Status: <strong>' + UI.escapeHtml(rc.status || "MENUNGGU_TERIMA") + '</strong>' +
+                      (rc.tujuan_cabang ? ' | Tujuan: <strong>' + UI.escapeHtml(rc.tujuan_cabang) + '</strong>' : '') +
+                      (rc.saved_at ? ' | ' + UI.escapeHtml(UI.formatWitaDateTime(rc.saved_at)) : '') +
+                    '</div>' +
                   '</div>' +
-                  (canScan ? '<button type="button" class="btn btn-primary btn-sm" id="pk-go-scan">Buka Scan Serah-Terima</button>' : '') +
+                  '<div class="flex items-center gap-2 flex-wrap">' +
+                    (canScan ? '<button type="button" class="btn btn-primary btn-sm" id="pk-go-scan">Buka Scan Serah-Terima</button>' : '') +
+                    '<button type="button" class="btn btn-outline btn-sm" id="pk-dismiss-ready">Tutup</button>' +
+                  '</div>' +
                 '</div>' +
-                '<div class="flex flex-wrap gap-3 mt-3" style="align-items:center;">' +
-                  (qrPayload
-                    ? '<div style="text-align:center;">' +
-                        '<button type="button" id="pk-qr-box" title="Klik untuk memperbesar QR" style="background:#ffffff;padding:8px;border:1px solid var(--emerald-500);border-radius:10px;display:inline-flex;align-items:center;justify-content:center;width:208px;height:208px;cursor:zoom-in;">' +
-                          renderQrSvg(qrPayload, 192) +
-                        '</button>' +
-                        '<div style="margin-top:6px;">' +
-                          '<button type="button" class="btn btn-outline btn-sm" id="pk-zoom-qr">Perbesar QR</button>' +
-                        '</div>' +
-                      '</div>'
-                    : '') +
-                  '<div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:10px;">' +
-                    (rc.kode_cadangan
-                      ? '<div style="background:#fff;border:1px solid var(--emerald-500);border-radius:var(--radius-sm);padding:10px 12px;">' +
-                          '<div class="text-sm" style="color:var(--slate-600);">Kode Cadangan (ketik oleh penerima)</div>' +
-                          '<div class="flex items-center justify-between gap-2 mt-1">' +
-                            '<span class="mono" style="font-size:22px;font-weight:800;letter-spacing:2px;color:var(--emerald-900);">' + UI.escapeHtml(rc.kode_cadangan) + '</span>' +
-                            '<button type="button" class="btn btn-outline btn-sm" id="pk-copy-kode">Salin</button>' +
-                          '</div>' +
-                        '</div>'
-                      : '') +
-                    (rc.token_mentah
-                      ? '<div style="background:#fff;border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:10px 12px;">' +
-                          '<div class="text-sm" style="color:var(--slate-600);">Token QR (isi QR: GUDANG:TX:...)</div>' +
-                          '<div class="flex items-center justify-between gap-2 mt-1">' +
-                            '<span class="mono text-sm" style="word-break:break-all;color:var(--slate-800);">' + UI.escapeHtml(UI.shortenHex(rc.token_mentah, 12, 8)) + '</span>' +
-                            '<button type="button" class="btn btn-outline btn-sm" id="pk-copy-token">Salin Token</button>' +
-                          '</div>' +
-                        '</div>'
-                      : '') +
-                    '<div class="text-sm" style="color:var(--slate-600);">Scan QR di samping dengan akun penerima (<strong>Staf</strong> / <strong>Owner</strong>) pada menu <strong>Scan Serah-Terima</strong>. Untuk memperpanjang nanti, buka tab <strong>Menunggu Terima</strong>.</div>' +
-                  '</div>' +
+                '<div class="text-sm mt-2" style="color:var(--slate-700);background:#fff;border:1px solid var(--emerald-500);border-radius:var(--radius-sm);padding:10px 12px;">' +
+                  '<strong>QR tidak dibuat di layar Packing.</strong> Minta penerima membuka menu <strong>Pengajuan</strong> tab <strong>Menunggu Terima</strong> untuk verifikasi <strong>OTP WhatsApp (3 menit)</strong> dan mengunduh <strong>QR PDF</strong>, lalu scan menggunakan menu <strong>Scan Serah-Terima</strong>.' +
                 '</div>' +
               '</div>'
             : '') +
@@ -943,7 +937,7 @@
                 '<div class="card-header">' +
                   '<div>' +
                     '<h3 class="card-title">Siapkan Barang: ' + UI.escapeHtml(state.selectedTrx.nomor_bukti) + '</h3>' +
-                    '<p class="card-sub">Tujuan: ' + UI.escapeHtml(state.selectedTrx.tujuan_cabang) + ' | Validasi qty fisik sebelum menerbitkan QR</p>' +
+                    '<p class="card-sub">Tujuan: ' + UI.escapeHtml(state.selectedTrx.tujuan_cabang) + ' | Validasi qty fisik; QR terbit setelah penerima verifikasi OTP WA (3 menit)</p>' +
                   '</div>' +
                   '<button type="button" class="btn btn-outline btn-sm" id="pk-back-list">Kembali</button>' +
                 '</div>' +
@@ -967,17 +961,6 @@
                                 '<label class="form-label" style="font-size:11.5px;">Qty Fisik</label>' +
                                 '<input type="text" inputmode="decimal" class="form-control" data-pk-qty="' + idx + '" value="' + UI.escapeHtml(it.qty_fisik) + '" style="min-height:38px;">' +
                               '</div>' +
-                              '<div style="min-width:160px;max-width:220px;flex:1;">' +
-                                '<label class="form-label" style="font-size:11.5px;">Masa Berlaku QR</label>' +
-                                '<select id="pk-durasi" class="form-control" style="min-height:38px;">' +
-                                  '<option value="180"' + (state.durasiDetik === 180 ? ' selected' : '') + '>3 Menit</option>' +
-                                  '<option value="300"' + (state.durasiDetik === 300 ? ' selected' : '') + '>5 Menit</option>' +
-                                  '<option value="600"' + (state.durasiDetik === 600 ? ' selected' : '') + '>10 Menit</option>' +
-                                  '<option value="900"' + (state.durasiDetik === 900 ? ' selected' : '') + '>15 Menit</option>' +
-                                  '<option value="1800"' + (state.durasiDetik === 1800 ? ' selected' : '') + '>30 Menit</option>' +
-                                  '<option value="86400"' + (state.durasiDetik === 86400 ? ' selected' : '') + '>24 Jam</option>' +
-                                '</select>' +
-                              '</div>' +
                             '</div>' +
                           '</div>'
                         );
@@ -987,8 +970,8 @@
                       '<div style="font-size:13px;font-weight:700;color:var(--emerald-900);">' + state.detailItems.length + ' jenis barang dicek<span id="pk-shortage-summary" class="text-sm" style="color:var(--rose-text);font-weight:700;display:' + (shortCount > 0 ? 'inline' : 'none') + ';"> | ' + shortCount + ' stok kurang</span></div>' +
                       '<button type="button" class="btn btn-primary" id="pk-btn-ready"' + (state.submitting ? ' disabled' : '') + '>' +
                         (state.submitting
-                          ? '<span class="spinner spinner-sm"></span><span>Memproses RPC...</span>'
-                          : UI.icon("check") + '<span>' + (state.selectedTrx.status === "DIAJUKAN" ? "Tandai Siap Diambil" : "Perpanjang / Buat Ulang QR") + '</span>') +
+                          ? '<span class="spinner spinner-sm"></span><span>Menyimpan...</span>'
+                          : UI.icon("check") + '<span>' + (state.selectedTrx.status === "DIAJUKAN" ? "Tandai Siap Diambil" : "Simpan Revisi Qty Fisik") + '</span>') +
                       '</button>' +
                     '</div>') +
               '</div>'
@@ -1021,7 +1004,7 @@
                               '</div>' +
                               '<div class="flex items-center gap-2">' +
                                 UI.renderStatusBadge(r.status) +
-                                '<button type="button" class="btn btn-primary btn-sm" data-pk-open="' + idx + '">' + (r.status === "DIAJUKAN" ? "Siapkan" : "Perpanjang QR") + '</button>' +
+                                '<button type="button" class="btn btn-primary btn-sm" data-pk-open="' + idx + '">' + (r.status === "DIAJUKAN" ? "Siapkan" : "Ubah Qty") + '</button>' +
                               '</div>' +
                             '</div>' +
                           '</div>'
@@ -1034,27 +1017,17 @@
       const refreshBtn = document.getElementById("pk-refresh");
       if (refreshBtn) refreshBtn.addEventListener("click", loadList);
 
-      const qrBoxBtn = document.getElementById("pk-qr-box");
-      if (qrBoxBtn && rc && qrPayload) {
-        qrBoxBtn.addEventListener("click", function () { openQrZoomModal(rc, qrPayload); });
-      }
-      const zoomBtn = document.getElementById("pk-zoom-qr");
-      if (zoomBtn && rc && qrPayload) {
-        zoomBtn.addEventListener("click", function () { openQrZoomModal(rc, qrPayload); });
-      }
-
-      const copyKodeBtn = document.getElementById("pk-copy-kode");
-      if (copyKodeBtn && rc) {
-        copyKodeBtn.addEventListener("click", function () { UI.copyText(rc.kode_cadangan); });
-      }
-      const copyTokenBtn = document.getElementById("pk-copy-token");
-      if (copyTokenBtn && rc) {
-        copyTokenBtn.addEventListener("click", function () { UI.copyText(rc.token_mentah); });
-      }
       const goScanBtn = document.getElementById("pk-go-scan");
       if (goScanBtn && rc) {
         goScanBtn.addEventListener("click", function () {
-          ctx.navigate("/serah-terima", { kode: rc.kode_cadangan || rc.token_mentah });
+          ctx.navigate("/serah-terima");
+        });
+      }
+      const dismissReadyBtn = document.getElementById("pk-dismiss-ready");
+      if (dismissReadyBtn) {
+        dismissReadyBtn.addEventListener("click", function () {
+          state.readyCard = null;
+          render();
         });
       }
 
@@ -1063,12 +1036,6 @@
         backBtn.addEventListener("click", function () {
           state.selectedTrx = null;
           render();
-        });
-      }
-      const durasiEl = document.getElementById("pk-durasi");
-      if (durasiEl) {
-        durasiEl.addEventListener("change", function () {
-          state.durasiDetik = Number(durasiEl.value) || 300;
         });
       }
       const readyBtn = document.getElementById("pk-btn-ready");

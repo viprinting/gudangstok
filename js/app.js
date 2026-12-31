@@ -62,9 +62,9 @@
       title: "Scan Serah-Terima",
       shortLabel: "Scan QR",
       icon: "qr",
-      roles: ["staf", "owner"],
+      roles: ["kepala_gudang", "owner"],
       public: false,
-      mobileRoles: ["staf", "owner"],
+      mobileRoles: ["kepala_gudang", "owner"],
       stageHint: "Tahap 8"
     },
     {
@@ -307,8 +307,8 @@
       isMgr ? { path: "/stok-masuk", icon: "inbox", title: "Input Stok Masuk", desc: "Catat barang datang & mutasi" } : null,
       isMgr ? { path: "/katalog", icon: "layers", title: "Katalog Barang", desc: "Cari SKU, cek stok & tambah barang" } : null,
       { path: "/pengajuan", icon: "send", title: "Ajukan Barang Keluar", desc: "Buat permintaan stok & draft" },
-      isMgr ? { path: "/packing", icon: "package", title: "Siapkan & Packing", desc: "Validasi fisik & kode serah" } : null,
-      { path: "/serah-terima", icon: "qr", title: "Scan Serah-Terima", desc: "Konfirmasi QR & terbitkan PDF" },
+      isMgr ? { path: "/packing", icon: "package", title: "Siapkan & Packing", desc: "Validasi qty fisik & siap serah" } : null,
+      isMgr ? { path: "/serah-terima", icon: "qr", title: "Scan Serah-Terima", desc: "Scan QR penerima & terbitkan PDF" } : null,
       { path: "/arsip", icon: "archive", title: "Arsip & Log Bukti", desc: "Unduh PDF & pantau Telegram/Drive" },
       { path: "/verifikasi", icon: "shield", title: "Verifikasi Bukti PDF", desc: "Cek SHA-256 / QR keaslian" }
     ].filter(Boolean);
