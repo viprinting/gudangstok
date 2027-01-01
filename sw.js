@@ -1,17 +1,17 @@
 /* Service Worker Gudang Stok BLIMI - Anti-Cache Mutasi & Verifikasi */
-const CACHE_NAME = "gudang-stok-pwa-v22";
+const CACHE_NAME = "gudang-stok-pwa-v23";
 
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./assets/icon.svg",
-  "./css/app.css?v=2",
+  "./css/app.css?v=3",
   "./js/config.js?v=2",
   "./js/ui.js?v=4",
   "./js/supabaseClient.js?v=1",
   "./js/auth.js?v=3",
-  "./js/app.js?v=7",
+  "./js/app.js?v=8",
   "./js/views/stokMasuk.js?v=5",
   "./js/views/pengajuan.js?v=5",
   "./js/views/packing.js?v=11",
