@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --bg-page: #f4f8f6;
   --bg-card: #ffffff;
   --bg-muted: #f8fafc;
@@ -1040,5 +1040,47 @@ body.keyboard-open .floating-action-bar {
   .user-pill-meta {
     font-size: 10px;
     line-height: 1.2;
+  }
+}
+
+/* MOBILE_NO_HSCROLL_FIX */
+@media (max-width: 768px) {
+  .table-wrap {
+    overflow-x: hidden;
+    width: 100%;
+  }
+
+  .data-table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: auto;
+    font-size: 12px;
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: 8px 6px !important;
+    white-space: normal !important;
+    word-break: break-word;
+    vertical-align: middle;
+  }
+
+  .data-table .btn,
+  .data-table .btn-sm {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  .data-table .mono {
+    font-size: 11px;
+  }
+
+  .content-area {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .card {
+    padding: 12px;
   }
 }
