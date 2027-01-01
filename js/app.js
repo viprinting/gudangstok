@@ -1,4 +1,4 @@
-/* Router, Shell Responsif & Registry View - Gudang Stok BLIMI */
+﻿/* Router, Shell Responsif & Registry View - Gudang Stok BLIMI */
 (function () {
   "use strict";
 
@@ -775,6 +775,7 @@
       btn.textContent = "Mengirim OTP...";
       Supa.callEdgeFunction("daftar-akun-wa", {
         method: "POST",
+        auth: false,
         body: {
           action: "request_otp",
           nama_lengkap: document.getElementById("sg-nama").value.trim(),
@@ -803,6 +804,7 @@
       btn.textContent = "Memverifikasi...";
       Supa.callEdgeFunction("daftar-akun-wa", {
         method: "POST",
+        auth: false,
         body: {
           action: "verify_and_signup",
           otp_id: otpId,
