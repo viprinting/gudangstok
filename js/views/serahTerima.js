@@ -257,10 +257,15 @@
                   pdf_error: null,
                   cancel_error: null,
                   status_ttd: statusTtd,
-                  signed_url: pdfData.signed_url || null
+                  signed_url: pdfData.signed_url || null,
+                  tg_queued: Boolean(pdfData.telegram && pdfData.telegram.queued),
+                  drive_queued: Boolean(pdfData.drive && pdfData.drive.queued),
+                  wa_queued: Boolean(pdfData.wa_notif && pdfData.wa_notif.queued)
                 };
                 if (statusTtd === "MENUNGGU_TTD_PSRE") {
                   UI.toast("Serah-terima " + noBukti + " selesai; PDF menunggu konfirmasi PSrE.", "info", 4800);
+                } else if (state.doneResult.tg_queued || state.doneResult.drive_queued || state.doneResult.wa_queued) {
+                  UI.toast("Serah-terima " + noBukti + " selesai! Arsip PDF (Drive/Telegram) & WA diproses di latar belakang.", "success", 4600);
                 } else {
                   UI.toast("Serah-terima " + noBukti + " selesai & bukti PDF terbit!", "success", 4200);
                 }
@@ -427,7 +432,12 @@
                         '<div class="mono" style="font-size:13px;">No. Bukti: <strong>' + UI.escapeHtml(dr.nomor_bukti) + '</strong></div>' +
                         (dr.bukti_hash ? '<div class="mono text-sm" style="color:var(--slate-600);">Hash Ledger: ' + UI.escapeHtml(UI.shortenHex(dr.bukti_hash, 10, 8)) + '</div>' : '') +
                         (dr.pdf_ok
-                          ? '<div class="text-sm mt-2" style="color:var(--emerald-800);">Bukti PDF: <strong>' + UI.escapeHtml(dr.status_ttd || "SIGNED") + '</strong></div>'
+                          ? '<div class="text-sm mt-2" style="color:var(--emerald-800);">Bukti PDF: <strong>' + UI.escapeHtml(dr.status_ttd || "SIGNED") + '</strong></div>' +
+                            ((dr.tg_queued || dr.drive_queued || dr.wa_queued)
+                              ? '<div class="text-sm mt-1" style="color:var(--slate-600);">Pengiriman arsip ' +
+                                UI.escapeHtml([dr.drive_queued ? "Google Drive" : "", dr.tg_queued ? "Telegram" : "", dr.wa_queued ? "WA penerima" : ""].filter(Boolean).join(", ")) +
+                                ' berjalan di latar belakang. Cek statusnya di menu Arsip &amp; Log.</div>'
+                              : '')
                           : '<div class="text-sm mt-2" style="color:var(--rose-text);">Finalisasi PDF gagal: ' + UI.escapeHtml(dr.pdf_error || "-") + '</div>' +
                             (dr.cancel_error ? '<div class="text-sm mt-1" style="color:#92400e;">Pengembalian status otomatis gagal: ' + UI.escapeHtml(dr.cancel_error) + '</div>' : '')) +
                       '</div>' +
@@ -539,6 +549,9 @@
             state.doneResult.pdf_error = pdfRes.ok ? null : (pdfRes.error || "Gagal.");
             state.doneResult.status_ttd = (pdfRes.data && pdfRes.data.status_ttd) || null;
             state.doneResult.signed_url = (pdfRes.data && pdfRes.data.signed_url) || null;
+            state.doneResult.tg_queued = Boolean(pdfRes.data && pdfRes.data.telegram && pdfRes.data.telegram.queued);
+            state.doneResult.drive_queued = Boolean(pdfRes.data && pdfRes.data.drive && pdfRes.data.drive.queued);
+            state.doneResult.wa_queued = Boolean(pdfRes.data && pdfRes.data.wa_notif && pdfRes.data.wa_notif.queued);
             render();
           });
         });
