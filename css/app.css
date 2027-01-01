@@ -1134,3 +1134,14 @@ body.keyboard-open .floating-action-bar {
     font-size: 12px;
   }
 }
+
+/* SEARCH_HIDE_ON_BLUR */
+#sm-search-results,
+#pj-search-results {
+  display: none;
+}
+
+#sm-search-results.is-search-open,
+#pj-search-results.is-search-open {
+  display: block;
+}

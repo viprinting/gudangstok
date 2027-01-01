@@ -1187,6 +1187,40 @@
     }).observe(document.body, { childList: true, subtree: true });
   }
 
+  /* SEARCH_FOCUS_TOGGLE */
+  (function initSearchFocusToggle() {
+    var pairs = {
+      "sm-search": "sm-search-results",
+      "pj-search": "pj-search-results"
+    };
+    var blurTimers = {};
+
+    function setOpen(resId, open) {
+      var box = document.getElementById(resId);
+      if (!box) return;
+      if (open) box.classList.add("is-search-open");
+      else box.classList.remove("is-search-open");
+    }
+
+    document.addEventListener("focusin", function (ev) {
+      var id = ev.target && ev.target.id;
+      if (!id || !pairs[id]) return;
+      if (blurTimers[id]) {
+        clearTimeout(blurTimers[id]);
+        delete blurTimers[id];
+      }
+      setOpen(pairs[id], true);
+    });
+
+    document.addEventListener("focusout", function (ev) {
+      var id = ev.target && ev.target.id;
+      if (!id || !pairs[id]) return;
+      blurTimers[id] = setTimeout(function () {
+        setOpen(pairs[id], false);
+      }, 180);
+    });
+  })();
+
   document.addEventListener("DOMContentLoaded", function () {
     setupKeyboardAndNetworkWatchers();
     registerServiceWorker();
