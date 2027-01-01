@@ -1,4 +1,4 @@
-/* Router, Shell Responsif & Registry View - Gudang Stok BLIMI */
+﻿/* Router, Shell Responsif & Registry View - Gudang Stok BLIMI */
 (function () {
   "use strict";
 
@@ -747,11 +747,11 @@
             '</div>' +
             '<div class="form-group">' +
               '<label class="form-label" for="sg-pass">Password (min. 8 karakter)</label>' +
-              '<input id="sg-pass" class="form-control" type="password" autocomplete="new-password" placeholder="Minimal 8 karakter" required>' +
+              '<div class="input-group"><input id="sg-pass" class="form-control" type="password" autocomplete="new-password" placeholder="Minimal 8 karakter" required><button type="button" class="input-addon-btn" data-toggle-pass="sg-pass">Lihat</button></div>' +
             '</div>' +
             '<div class="form-group">' +
               '<label class="form-label" for="sg-pass2">Ulangi Password</label>' +
-              '<input id="sg-pass2" class="form-control" type="password" autocomplete="new-password" placeholder="Ulangi password yang sama" required>' +
+              '<div class="input-group"><input id="sg-pass2" class="form-control" type="password" autocomplete="new-password" placeholder="Ulangi password yang sama" required><button type="button" class="input-addon-btn" data-toggle-pass="sg-pass2">Lihat</button></div>' +
             '</div>' +
             '<button type="submit" class="btn btn-primary btn-block" id="sg-btn-submit">Sign up</button>' +
           '</form>' +
@@ -927,11 +927,11 @@
         '<form id="pf-form-pass">' +
           '<div class="form-group">' +
             '<label class="form-label" for="pf-pass">Password Baru (min. 8 karakter)</label>' +
-            '<input id="pf-pass" class="form-control" type="password" autocomplete="new-password" placeholder="Minimal 8 karakter" required>' +
+            '<div class="input-group"><input id="pf-pass" class="form-control" type="password" autocomplete="new-password" placeholder="Minimal 8 karakter" required><button type="button" class="input-addon-btn" data-toggle-pass="pf-pass">Lihat</button></div>' +
           '</div>' +
           '<div class="form-group">' +
             '<label class="form-label" for="pf-pass2">Ulangi Password Baru</label>' +
-            '<input id="pf-pass2" class="form-control" type="password" autocomplete="new-password" placeholder="Ulangi password baru" required>' +
+            '<div class="input-group"><input id="pf-pass2" class="form-control" type="password" autocomplete="new-password" placeholder="Ulangi password baru" required><button type="button" class="input-addon-btn" data-toggle-pass="pf-pass2">Lihat</button></div>' +
           '</div>' +
           '<button type="submit" class="btn btn-primary btn-block" id="pf-btn-pass">Ubah Password</button>' +
         '</form>' +
@@ -1146,6 +1146,17 @@
     getCurrentPath: function () { return currentPath; },
     rerender: renderCurrentRoute
   };
+
+  document.addEventListener("click", function (ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest("[data-toggle-pass]") : null;
+    if (!btn) return;
+    const targetId = btn.getAttribute("data-toggle-pass");
+    const inp = targetId ? document.getElementById(targetId) : null;
+    if (!inp) return;
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    btn.textContent = show ? "Tutup" : "Lihat";
+  });
 
   document.addEventListener("DOMContentLoaded", function () {
     setupKeyboardAndNetworkWatchers();
