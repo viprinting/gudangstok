@@ -1,4 +1,4 @@
-/* View Profil & Akun Gudang - Kelola Akun & Migrasi Email ke Nomor WA */
+﻿/* View Profil & Akun Gudang - Kelola Akun & Migrasi Email ke Nomor WA */
 (function () {
   "use strict";
 
@@ -400,8 +400,8 @@
                 "<h3 class=\"card-title\">" + (isCreate ? "Tambah Akun Gudang Baru" : "Edit Profil / Ubah ke Nomor WA: " + UI.escapeHtml(state.targetRow.nama_lengkap)) + "</h3>" +
                 "<p class=\"card-sub\">" +
                   (isCreate
-                    ? "Nomor WA otomatis dikonversi ke format login internal @" + UI.escapeHtml(waDomain) + " tanpa OTP."
-                    : (state.targetRow.email ? "Email Auth saat ini: " + UI.escapeHtml(state.targetRow.email) : "Perbarui data akun atau migrasi login ke Nomor WA.")) +
+                    ? "Nomor WA digunakan sebagai akun login."
+                    : (state.targetRow.email ? "Perbarui data akun atau Nomor WA login." : "Perbarui data akun atau migrasi login ke Nomor WA.")) +
                 "</p>" +
               "</div>" +
               "<button type=\"button\" class=\"btn btn-outline btn-sm\" id=\"ak-form-cancel\">Batal</button>" +
@@ -494,8 +494,7 @@
 
     function renderWaCell(r) {
       if (r.no_wa) {
-        return "<div><strong>" + UI.escapeHtml(Auth.formatWaDisplay(r.no_wa)) + "</strong> <span class=\"badge badge-emerald\">WA</span></div>" +
-               (r.email ? "<div class=\"mono text-sm\" style=\"color:var(--slate-500);\">" + UI.escapeHtml(r.email) + "</div>" : "");
+        return "<div><strong>" + UI.escapeHtml(Auth.formatWaDisplay(r.no_wa)) + "</strong> <span class=\"badge badge-emerald\">WA</span></div>";
       }
       if (r.email) {
         return "<div><span class=\"mono text-sm\">" + UI.escapeHtml(r.email) + "</span> <span class=\"badge badge-amber\">" + (r.is_wa_email ? "WA Auth" : "Email Lama") + "</span></div>";
@@ -515,7 +514,7 @@
           renderFormCard() +
           "<div class=\"card\">" +
             "<div class=\"card-header\">" +
-              "<div><h3 class=\"card-title\">Profil &amp; Akun Gudang</h3><p class=\"card-sub\">Sumber data: public.gudang_profil &amp; Supabase Auth (login Nomor WA @" + UI.escapeHtml(waDomain) + ")</p></div>" +
+              "<div><h3 class=\"card-title\">Profil &amp; Akun Gudang</h3><p class=\"card-sub\">Sumber data: public.gudang_profil</p></div>" +
               "<div class=\"flex gap-2 flex-wrap\">" +
                 (canManage && state.edgeAvailable
                   ? "<button type=\"button\" class=\"btn btn-primary btn-sm\" id=\"ak-add\">" + UI.icon("users") + "<span>+ Tambah Akun</span></button>"
@@ -530,7 +529,7 @@
                 : state.rows.length === 0
                   ? UI.renderEmpty("Belum ada profil", "Klik + Tambah Akun untuk membuat akun gudang pertama.")
                   : "<div class=\"table-wrap\"><table class=\"data-table\">" +
-                      "<thead><tr><th>Nama</th><th>No. WA / Login</th><th>Role</th><th>Cabang</th><th>Status</th>" + (canManage && state.edgeAvailable ? "<th>Aksi</th>" : "") + "</tr></thead>" +
+                      "<thead><tr><th>Nama</th><th>No. WA</th><th>Role</th><th>Cabang</th><th>Status</th>" + (canManage && state.edgeAvailable ? "<th>Aksi</th>" : "") + "</tr></thead>" +
                       "<tbody>" +
                         state.rows.map(function (r, idx) {
                           const btns = [];
@@ -564,7 +563,7 @@
                         }).join("") +
                       "</tbody>" +
                     "</table></div>") +
-            "<p class=\"form-hint mt-3 mb-0\">Akun lama berformat email tetap dapat masuk sampai Nomor WA diisi lewat tombol <strong>Ubah WA</strong>. Kepala Gudang dapat mengelola akun Staf serta mengubah Nomor WA miliknya sendiri.</p>" +
+            "<p class=\"form-hint mt-3 mb-0\">Kepala Gudang dapat mengelola akun Staf serta mengubah Nomor WA miliknya sendiri.</p>" +
           "</div>" +
         "</div>";
 
