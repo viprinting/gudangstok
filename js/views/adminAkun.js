@@ -174,7 +174,7 @@
       if (!trimmed) {
         el.textContent = state.formMode === "edit"
           ? "Kosongkan bila hanya ingin ubah nama/cabang tanpa mengubah login Auth."
-          : "Format login Auth: 628xxxxxxxxxx@" + waDomain;
+          : "Gunakan awalan 08xx atau 628xx (10-16 digit).";
         el.style.color = "var(--slate-600)";
         return;
       }
@@ -184,7 +184,7 @@
         el.style.color = "#dc2626";
         return;
       }
-      el.textContent = "Format login Auth: " + norm + "@" + waDomain;
+      el.textContent = "Format WA valid: " + Auth.formatWaDisplay(norm);
       el.style.color = "#047857";
     }
 
@@ -417,7 +417,7 @@
               "<div class=\"form-group\">" +
                 "<label class=\"form-label\" for=\"ak-f-wa\">Nomor WA Login" + (isCreate ? " (Wajib)" : " (Isi untuk Ubah / Migrasi WA)") + "</label>" +
                 "<input id=\"ak-f-wa\" class=\"form-control\" type=\"tel\" inputmode=\"tel\" value=\"" + UI.escapeHtml(state.draft.no_wa) + "\" placeholder=\"Contoh: 081234567890\">" +
-                "<div class=\"form-hint mt-1 mb-0\" id=\"ak-wa-preview\">Format login Auth: 628xxxxxxxxxx@" + UI.escapeHtml(waDomain) + "</div>" +
+                "<div class=\"form-hint mt-1 mb-0\" id=\"ak-wa-preview\">Gunakan awalan 08xx atau 628xx (10-16 digit).</div>" +
               "</div>" +
               "<div class=\"form-group\">" +
                 "<label class=\"form-label\" for=\"ak-f-role\">Role</label>" +
