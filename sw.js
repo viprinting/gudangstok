@@ -1,5 +1,5 @@
 /* Service Worker Gudang Stok BLIMI - Anti-Cache Mutasi & Verifikasi */
-const CACHE_NAME = "gudang-stok-pwa-v25";
+const CACHE_NAME = "gudang-stok-pwa-v26";
 
 const SHELL_ASSETS = [
   "./",
@@ -11,8 +11,8 @@ const SHELL_ASSETS = [
   "./js/ui.js?v=4",
   "./js/supabaseClient.js?v=1",
   "./js/auth.js?v=3",
-  "./js/app.js?v=8",
-  "./js/views/stokMasuk.js?v=5",
+  "./js/app.js?v=9",
+  "./js/views/stokMasuk.js?v=6",
   "./js/views/pengajuan.js?v=5",
   "./js/views/packing.js?v=11",
   "./js/views/serahTerima.js?v=12",
@@ -43,7 +43,8 @@ const BYPASS_PATH_PATTERNS = [
   "psre-webhook",
   "kelola-akun-gudang",
   "daftar-akun-wa",
-  "otp-serah-terima"
+  "otp-serah-terima",
+  "media-folder-barang"
 ];
 
 function shouldBypassCache(request) {

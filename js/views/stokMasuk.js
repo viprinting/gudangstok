@@ -41,7 +41,10 @@
       nama_barang: String(row.nama_barang || "Barang"),
       satuan: String(row.satuan || "pcs"),
       stok_saat_ini: Number(row.stok_saat_ini || 0),
-      stok_minimum: Number(row.stok_minimum || 0)
+      stok_minimum: Number(row.stok_minimum || 0),
+      media_folder_id: row.media_folder_id ? String(row.media_folder_id) : "",
+      media_folder_url: row.media_folder_url ? String(row.media_folder_url) : "",
+      media_folder_name: row.media_folder_name ? String(row.media_folder_name) : ""
     };
   }
 
@@ -129,7 +132,7 @@
     const client = Supa.getClient();
     return client
       .from("master_barang")
-      .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini", { count: "exact" })
+      .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini, media_folder_id, media_folder_url, media_folder_name", { count: "exact" })
       .order("nama_barang", { ascending: true })
       .limit(500)
       .then(function (res) {
@@ -1085,6 +1088,119 @@
   function renderKatalogView(container, ctx) {
     const profile = ctx.profile;
     const draft = getDraftForProfile(profile);
+
+    const mediaIsMgr = Auth.isManager ? Auth.isManager() : Boolean(profile && (profile.role === "kepala_gudang" || profile.role === "owner"));
+    const mediaCanManage = Boolean(profile && ["staf", "kepala_gudang", "owner"].indexOf(profile.role) !== -1);
+    const mediaBusyMap = {};
+    const MEDIA_FOLDER_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+
+    function isSafeDriveFolderUrl(url) {
+      return /^https:\/\/drive\.google\.com\/drive\/folders\/[A-Za-z0-9_-]+/i.test(String(url || "").trim());
+    }
+
+    function ensureAndOpenMediaFolder(item, forceRecheck) {
+      if (!item || !item.id || mediaBusyMap[item.id]) return;
+      if (!mediaCanManage) {
+        UI.toast("Hanya staf, Kepala Gudang, atau Owner yang dapat membuat folder media baru.", "warning", 3500);
+        return;
+      }
+      if (!Supa.isConfigured()) {
+        UI.toast("SUPABASE_ANON_KEY belum diisi pada js/config.js.", "error");
+        return;
+      }
+
+      // Buka tab kosong secara sinkron saat klik agar tidak diblokir pop-up blocker
+      let popupWin = null;
+      try {
+        popupWin = window.open("about:blank", "_blank");
+        if (popupWin) {
+          try {
+            popupWin.document.title = "Membuka Folder Media...";
+            popupWin.document.body.innerHTML =
+              '<p style="font-family:system-ui,sans-serif;padding:24px;color:#334155;">Menyiapkan folder Google Drive untuk <strong>' +
+              UI.escapeHtml(item.sku + " - " + item.nama_barang) +
+              "</strong>...</p>";
+          } catch (e) {}
+        }
+      } catch (e) {
+        popupWin = null;
+      }
+
+      mediaBusyMap[item.id] = true;
+      renderKatalogTableOnly();
+
+      Supa.callEdgeFunction("media-folder-barang", {
+        body: {
+          barang_id: item.id,
+          force_recheck: Boolean(forceRecheck)
+        }
+      }).then(function (res) {
+        delete mediaBusyMap[item.id];
+        const data = res && res.data ? res.data : {};
+        const folderUrl = isSafeDriveFolderUrl(data.folder_url) ? String(data.folder_url).trim() : "";
+
+        if (!res.ok || !folderUrl) {
+          if (popupWin && !popupWin.closed) {
+            try { popupWin.close(); } catch (e) {}
+          }
+          UI.toast("Gagal menyiapkan folder media: " + ((res && res.error) || data.error || "Periksa koneksi / Apps Script."), "error", 5500);
+          renderKatalogTableOnly();
+          return;
+        }
+
+        item.media_folder_id = String(data.folder_id || "");
+        item.media_folder_url = folderUrl;
+        item.media_folder_name = String(data.folder_name || "");
+        renderKatalogTableOnly();
+
+        if (popupWin && !popupWin.closed) {
+          popupWin.location.replace(folderUrl);
+          try { popupWin.opener = null; } catch (e) {}
+        } else {
+          window.open(folderUrl, "_blank", "noopener");
+          UI.toast("Folder media siap. Klik Buka Media bila tab baru terblokir.", "info", 4200);
+        }
+
+        if (data.created) {
+          UI.toast("Folder media " + item.sku + " berhasil dibuat di Google Drive.", "success", 3200);
+        }
+        if (data.share_warning) {
+          UI.toast("Folder dibuat, catatan akses: " + data.share_warning, "warning", 5500);
+        }
+      }).catch(function (err) {
+        delete mediaBusyMap[item.id];
+        if (popupWin && !popupWin.closed) {
+          try { popupWin.close(); } catch (e) {}
+        }
+        UI.toast("Gagal menyiapkan folder media: " + ((err && err.message) || "Koneksi bermasalah."), "error", 5000);
+        renderKatalogTableOnly();
+      });
+    }
+
+    function renderMediaCellHtml(it) {
+      const hasUrl = isSafeDriveFolderUrl(it.media_folder_url);
+      const isBusy = Boolean(mediaBusyMap[it.id]);
+      if (hasUrl) {
+        return (
+          '<div class="flex items-center gap-1" style="flex-wrap:nowrap;">' +
+            '<a class="btn btn-outline btn-sm" href="' + UI.escapeHtml(it.media_folder_url) + '" target="_blank" rel="noopener noreferrer" title="' + UI.escapeHtml(it.media_folder_name || "Buka folder media Google Drive") + '" style="white-space:nowrap;">' +
+              MEDIA_FOLDER_ICON_SVG + "<span>Buka Media</span>" +
+            "</a>" +
+            (mediaIsMgr
+              ? '<button type="button" class="btn btn-outline btn-sm" data-cat-media-sync="' + UI.escapeHtml(it.id) + '"' + (isBusy ? " disabled" : "") + ' title="Periksa ulang / buat ulang folder jika terhapus di Drive" style="min-width:28px;padding:4px 6px;">' + (isBusy ? "..." : UI.icon("refresh")) + "</button>"
+              : "") +
+          "</div>"
+        );
+      }
+      if (mediaCanManage) {
+        return (
+          '<button type="button" class="btn btn-outline btn-sm" data-cat-media-create="' + UI.escapeHtml(it.id) + '"' + (isBusy ? " disabled" : "") + ' style="white-space:nowrap;">' +
+            (isBusy ? "Membuat..." : (MEDIA_FOLDER_ICON_SVG + "<span>Buat Media</span>")) +
+          "</button>"
+        );
+      }
+      return '<span class="badge badge-slate" title="Folder media belum dibuat oleh Kepala Gudang atau Staf">Belum ada</span>';
+    }
     const isGuest = Auth.isGuest ? Auth.isGuest() : (ctx.role === "guest");
 
     function renderKatalogTableOnly() {
@@ -1154,7 +1270,7 @@
 
       wrap.innerHTML =
         '<div class="table-wrap"><table class="data-table">' +
-          "<thead><tr><th>SKU / Barcode</th><th>Nama Barang</th><th>Stok</th><th>Min</th><th>Satuan</th>" + (isGuest ? "" : "<th>Aksi</th>") + "</tr></thead>" +
+          "<thead><tr><th>SKU / Barcode</th><th>Nama Barang</th><th>Stok</th><th>Min</th><th>Satuan</th><th>Media</th>" + (mediaIsMgr ? "<th>Aksi</th>" : "") + "</tr></thead>" +
           "<tbody>" +
             filtered.map(function (it) {
               const isLow = it.stok_saat_ini <= it.stok_minimum;
@@ -1164,8 +1280,8 @@
                   "<td>" + UI.escapeHtml(it.nama_barang) + "</td>" +
                   '<td><span class="badge ' + (isLow ? "badge-rose" : "badge-emerald") + '">' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + "</span></td>" +
                   "<td>" + UI.escapeHtml(UI.formatNumber(it.stok_minimum)) + "</td>" +
-                  "<td>" + UI.escapeHtml(it.satuan) + "</td>" +
-                  (isGuest ? '' : '<td><button type="button" class="btn btn-soft btn-sm" data-cat-pick="' + UI.escapeHtml(it.id) + '">+ Mutasi</button></td>') +
+                  "<td>" + UI.escapeHtml(it.satuan) + "</td>" + "<td>" + renderMediaCellHtml(it) + "</td>" +
+                  (mediaIsMgr ? '<td><button type="button" class="btn btn-soft btn-sm" data-cat-pick="' + UI.escapeHtml(it.id) + '">+ Mutasi</button></td>' : '') +
                 "</tr>"
               );
             }).join("") +
@@ -1179,6 +1295,20 @@
           addItemToDraftCart(draft, item);
           draft.activeTab = "mutasi";
           ctx.navigate("/stok-masuk");
+        });
+      });
+
+      wrap.querySelectorAll("[data-cat-media-create]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const item = findCatalogById(btn.getAttribute("data-cat-media-create"));
+          ensureAndOpenMediaFolder(item, false);
+        });
+      });
+
+      wrap.querySelectorAll("[data-cat-media-sync]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const item = findCatalogById(btn.getAttribute("data-cat-media-sync"));
+          ensureAndOpenMediaFolder(item, true);
         });
       });
     }

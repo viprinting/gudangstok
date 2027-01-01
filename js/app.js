@@ -1,4 +1,4 @@
-﻿/* Router, Shell Responsif & Registry View - Gudang Stok BLIMI */
+/* Router, Shell Responsif & Registry View - Gudang Stok BLIMI */
 (function () {
   "use strict";
 
@@ -41,7 +41,7 @@
       title: "Katalog Barang",
       shortLabel: "Katalog",
       icon: "layers",
-      roles: ["guest", "kepala_gudang", "owner"],
+      roles: ["guest", "staf", "kepala_gudang", "owner"],
       public: false,
       mobileRoles: ["guest", "kepala_gudang"],
       stageHint: "Tahap 7"
