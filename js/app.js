@@ -710,13 +710,13 @@
           '<div class="auth-brand">' +
             '<img src="./assets/icon.svg" alt="Ikon Gudang Stok">' +
             '<div>' +
-              '<div style="font-size:18px;font-weight:800;color:var(--emerald-900);">Daftar Akun (OTP WA)</div>' +
+              '<div style="font-size:18px;font-weight:800;color:var(--emerald-900);">Daftar Akun Baru</div>' +
               '<div class="text-sm" style="color:var(--slate-600);">' + UI.escapeHtml(CFG.APP_NAME || "Gudang Stok BLIMI") + '</div>' +
             '</div>' +
           '</div>' +
           '<div id="sg-err" class="alert-banner danger hidden" style="margin-bottom:12px;"></div>' +
           '<div id="sg-ok" class="alert-banner info hidden" style="margin-bottom:12px;"></div>' +
-          '<form id="sg-step1">' +
+          '<form id="sg-form">' +
             '<div class="form-group">' +
               '<label class="form-label" for="sg-nama">Nama Lengkap</label>' +
               '<input id="sg-nama" class="form-control" type="text" placeholder="Contoh: Siti" required>' +
@@ -732,18 +732,15 @@
                 '<option value="staf">Staf Gudang (Perlu Persetujuan Admin)</option>' +
               '</select>' +
             '</div>' +
-            '<button type="submit" class="btn btn-primary btn-block" id="sg-btn-otp">Kirim Kode OTP via WhatsApp</button>' +
-          '</form>' +
-          '<form id="sg-step2" class="hidden" style="margin-top:12px;">' +
             '<div class="form-group">' +
-              '<label class="form-label" for="sg-otp">Kode OTP (6 digit)</label>' +
-              '<input id="sg-otp" class="form-control mono" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required>' +
+              '<label class="form-label" for="sg-pass">Password (min. 8 karakter)</label>' +
+              '<input id="sg-pass" class="form-control" type="password" autocomplete="new-password" placeholder="Minimal 8 karakter" required>' +
             '</div>' +
             '<div class="form-group">' +
-              '<label class="form-label" for="sg-pass">Password Baru (min. 8 karakter)</label>' +
-              '<input id="sg-pass" class="form-control" type="password" placeholder="Minimal 8 karakter" required>' +
+              '<label class="form-label" for="sg-pass2">Ulangi Password</label>' +
+              '<input id="sg-pass2" class="form-control" type="password" autocomplete="new-password" placeholder="Ulangi password yang sama" required>' +
             '</div>' +
-            '<button type="submit" class="btn btn-primary btn-block" id="sg-btn-verify">Verifikasi &amp; Buat Akun</button>' +
+            '<button type="submit" class="btn btn-primary btn-block" id="sg-btn-submit">Sign up</button>' +
           '</form>' +
           '<div class="mt-3" style="padding-top:12px;border-top:1px solid var(--border-soft);text-align:center;">' +
             '<a href="#/login" class="btn btn-outline btn-block">Kembali ke Login</a>' +
@@ -752,10 +749,10 @@
       '</div>';
 
     let otpId = null;
+    let pendingPass = "";
     const errBox = document.getElementById("sg-err");
     const okBox = document.getElementById("sg-ok");
-    const f1 = document.getElementById("sg-step1");
-    const f2 = document.getElementById("sg-step2");
+    const form = document.getElementById("sg-form");
 
     function showErr(msg) {
       okBox.classList.add("hidden");
@@ -768,60 +765,125 @@
       okBox.classList.remove("hidden");
     }
 
-    f1.addEventListener("submit", function (e) {
+    function openOtpModal(noWaMasked) {
+      const mRoot = document.getElementById("modal-root");
+      if (!mRoot) {
+        showErr("Komponen modal tidak ditemukan.");
+        return;
+      }
+      mRoot.hidden = false;
+      mRoot.innerHTML =
+        '<div class="modal-card" role="dialog" aria-modal="true">' +
+          '<h3 class="modal-title">Verifikasi Kode OTP</h3>' +
+          '<p class="text-sm" style="margin-top:0;color:var(--slate-600);">Masukkan 6 digit kode OTP yang dikirim ke <strong>' + UI.escapeHtml(noWaMasked || "WhatsApp Anda") + '</strong> (berlaku 3 menit).</p>' +
+          '<div id="sg-m-err" class="alert-banner danger hidden" style="margin-bottom:10px;"></div>' +
+          '<form id="sg-m-form">' +
+            '<div class="form-group">' +
+              '<label class="form-label" for="sg-m-otp">Kode OTP (6 digit)</label>' +
+              '<input id="sg-m-otp" class="form-control mono" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="text-align:center;font-size:20px;letter-spacing:4px;" required>' +
+            '</div>' +
+            '<div class="modal-actions">' +
+              '<button type="button" class="btn btn-outline" id="sg-m-cancel">Batal</button>' +
+              '<button type="submit" class="btn btn-primary" id="sg-m-verify">Verifikasi</button>' +
+            '</div>' +
+          '</form>' +
+        '</div>';
+
+      const closeModal = function () {
+        mRoot.hidden = true;
+        mRoot.innerHTML = "";
+      };
+
+      document.getElementById("sg-m-cancel").addEventListener("click", closeModal);
+      const otpInput = document.getElementById("sg-m-otp");
+      if (otpInput) otpInput.focus();
+
+      document.getElementById("sg-m-form").addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        const mErr = document.getElementById("sg-m-err");
+        mErr.classList.add("hidden");
+        const code = (otpInput.value || "").trim();
+        if (!/^\d{6}$/.test(code)) {
+          mErr.textContent = "Masukkan 6 digit angka kode OTP.";
+          mErr.classList.remove("hidden");
+          return;
+        }
+        const vBtn = document.getElementById("sg-m-verify");
+        vBtn.disabled = true;
+        vBtn.textContent = "Memverifikasi...";
+
+        Supa.callEdgeFunction("daftar-akun-wa", {
+          method: "POST",
+          auth: false,
+          body: {
+            action: "verify_and_signup",
+            otp_id: otpId,
+            otp_code: code,
+            password: pendingPass
+          }
+        }).then(function (res) {
+          vBtn.disabled = false;
+          vBtn.textContent = "Verifikasi";
+          if (!res.ok || !res.data) {
+            mErr.textContent = (res && res.error) || "Verifikasi OTP gagal.";
+            mErr.classList.remove("hidden");
+            return;
+          }
+          closeModal();
+          const msg = res.data.message || "Akun berhasil dibuat.";
+          showOk(msg);
+          form.classList.add("hidden");
+          UI.toast(msg, "success", 6000);
+        });
+      });
+    }
+
+    form.addEventListener("submit", function (e) {
       e.preventDefault();
-      const btn = document.getElementById("sg-btn-otp");
+      errBox.classList.add("hidden");
+
+      const nama = document.getElementById("sg-nama").value.trim();
+      const noWa = document.getElementById("sg-wa").value.trim();
+      const role = document.getElementById("sg-role").value;
+      const pass = document.getElementById("sg-pass").value;
+      const pass2 = document.getElementById("sg-pass2").value;
+
+      if (!nama || !noWa || !pass || !pass2) {
+        showErr("Semua kolom wajib diisi.");
+        return;
+      }
+      if (pass.length < 8) {
+        showErr("Password minimal 8 karakter.");
+        return;
+      }
+      if (pass !== pass2) {
+        showErr("Ulangi password tidak sama dengan password.");
+        return;
+      }
+
+      const btn = document.getElementById("sg-btn-submit");
       btn.disabled = true;
       btn.textContent = "Mengirim OTP...";
+
       Supa.callEdgeFunction("daftar-akun-wa", {
         method: "POST",
         auth: false,
         body: {
           action: "request_otp",
-          nama_lengkap: document.getElementById("sg-nama").value.trim(),
-          no_wa: document.getElementById("sg-wa").value.trim(),
-          requested_role: document.getElementById("sg-role").value
+          nama_lengkap: nama,
+          no_wa: noWa,
+          requested_role: role
         }
       }).then(function (res) {
         btn.disabled = false;
-        btn.textContent = "Kirim Kode OTP via WhatsApp";
+        btn.textContent = "Sign up";
         if (!res.ok || !res.data || !res.data.otp_id) {
           showErr((res && res.error) || "Gagal mengirim OTP.");
           return;
         }
         otpId = res.data.otp_id;
-        showOk("Kode OTP dikirim ke " + (res.data.no_wa_masked || "WhatsApp Anda") + ". Berlaku 3 menit.");
-        f2.classList.remove("hidden");
-        document.getElementById("sg-otp").focus();
-      });
-    });
-
-    f2.addEventListener("submit", function (e) {
-      e.preventDefault();
-      if (!otpId) { showErr("Minta kode OTP terlebih dahulu."); return; }
-      const btn = document.getElementById("sg-btn-verify");
-      btn.disabled = true;
-      btn.textContent = "Memverifikasi...";
-      Supa.callEdgeFunction("daftar-akun-wa", {
-        method: "POST",
-        auth: false,
-        body: {
-          action: "verify_and_signup",
-          otp_id: otpId,
-          otp_code: document.getElementById("sg-otp").value.trim(),
-          password: document.getElementById("sg-pass").value
-        }
-      }).then(function (res) {
-        btn.disabled = false;
-        btn.textContent = "Verifikasi & Buat Akun";
-        if (!res.ok || !res.data) {
-          showErr((res && res.error) || "Verifikasi OTP gagal.");
-          return;
-        }
-        showOk(res.data.message || "Akun berhasil dibuat.");
-        f1.classList.add("hidden");
-        f2.classList.add("hidden");
-        UI.toast(res.data.message || "Pendaftaran berhasil.", "success", 6000);
+        pendingPass = pass;
+        openOtpModal(res.data.no_wa_masked);
       });
     });
   }
