@@ -1158,6 +1158,35 @@
     btn.textContent = show ? "Tutup" : "Lihat";
   });
 
+  /* AUTO_MOBILE_TABLE_LABELS */
+  function applyMobileTableLabels() {
+    document.querySelectorAll("table.data-table").forEach(function (tbl) {
+      var headers = Array.prototype.map.call(tbl.querySelectorAll("thead th"), function (th) {
+        return (th.textContent || "").trim();
+      });
+      if (!headers.length) return;
+      tbl.querySelectorAll("tbody tr").forEach(function (tr) {
+        var cells = tr.children;
+        for (var i = 0; i < cells.length; i++) {
+          if (cells[i].tagName === "TD" && headers[i] && !cells[i].hasAttribute("data-label")) {
+            cells[i].setAttribute("data-label", headers[i]);
+          }
+        }
+      });
+    });
+  }
+  applyMobileTableLabels();
+  if (typeof MutationObserver !== "undefined") {
+    var _tblObsTimer = null;
+    new MutationObserver(function () {
+      if (_tblObsTimer) return;
+      _tblObsTimer = setTimeout(function () {
+        _tblObsTimer = null;
+        applyMobileTableLabels();
+      }, 60);
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     setupKeyboardAndNetworkWatchers();
     registerServiceWorker();
