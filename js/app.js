@@ -8,6 +8,15 @@
   const CFG = window.GUDANG_CONFIG || {};
 
   const ROUTES = [
+        {
+      path: "/profil",
+      title: "Profil Saya",
+      shortLabel: "Profil",
+      icon: "users",
+      roles: ["guest", "staf", "kepala_gudang", "owner"],
+      public: false,
+      mobileRoles: []
+    },
     {
       path: "/dashboard",
       title: "Ringkasan",
@@ -563,6 +572,8 @@
 
     if (customViews[route.path]) {
       customViews[route.path](mount, ctx);
+    } else if (route.path === "/profil") {
+      renderProfileView(mount, ctx);
     } else {
       renderModulePlaceholder(mount, route, params);
     }
@@ -586,7 +597,7 @@
           "</div>" +
           '<nav class="sidebar-nav">' + renderNavButtons(allowedRoutes, route.path, "nav-item") + "</nav>" +
           '<div class="sidebar-footer">' +
-            '<div class="user-pill">' +
+            '<div class="user-pill" style="cursor:pointer;" title="Buka Profil Saya" data-route="/profil">' +
               '<div class="user-pill-name">' + UI.escapeHtml(profile.nama_lengkap) + "</div>" +
               '<div class="user-pill-meta">' + UI.escapeHtml(Auth.getRoleLabel(profile.role)) + "</div>" +
             "</div>" +
@@ -694,6 +705,8 @@
 
     if (customViews[route.path]) {
       customViews[route.path](mount, ctx);
+    } else if (route.path === "/profil") {
+      renderProfileView(mount, ctx);
     } else if (route.path === "/dashboard") {
       renderDashboardView(mount, ctx);
     } else if (route.path === "/admin-akun") {
@@ -884,6 +897,156 @@
         otpId = res.data.otp_id;
         pendingPass = pass;
         openOtpModal(res.data.no_wa_masked);
+      });
+    });
+  }
+
+  function renderProfileView(container, ctx) {
+    const profile = ctx.profile || {};
+    container.innerHTML =
+      '<div class="card" style="max-width:560px;margin:0 auto;">' +
+        '<div class="card-header"><div><h3 class="card-title">Profil Saya</h3><p class="card-sub">Perbarui nama, nomor WA (via OTP), atau password akun Anda</p></div></div>' +
+        '<div id="pf-msg" class="alert-banner hidden" style="margin-bottom:12px;"></div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="pf-nama">Nama Lengkap</label>' +
+          '<div class="flex gap-2">' +
+            '<input id="pf-nama" class="form-control" type="text" value="' + UI.escapeHtml(profile.nama_lengkap || "") + '">' +
+            '<button type="button" class="btn btn-primary" id="pf-btn-nama">Simpan</button>' +
+          '</div>' +
+        '</div>' +
+        '<hr style="border:0;border-top:1px solid var(--border-soft);margin:16px 0;">' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="pf-wa">Nomor WhatsApp Baru (Wajib OTP)</label>' +
+          '<div class="flex gap-2">' +
+            '<input id="pf-wa" class="form-control" type="tel" inputmode="tel" placeholder="081234567890">' +
+            '<button type="button" class="btn btn-primary" id="pf-btn-wa">Kirim OTP</button>' +
+          '</div>' +
+          '<div class="form-hint mt-1 mb-0" id="pf-wa-cur">Memuat nomor WA saat ini...</div>' +
+        '</div>' +
+        '<hr style="border:0;border-top:1px solid var(--border-soft);margin:16px 0;">' +
+        '<form id="pf-form-pass">' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="pf-pass">Password Baru (min. 8 karakter)</label>' +
+            '<input id="pf-pass" class="form-control" type="password" autocomplete="new-password" placeholder="Minimal 8 karakter" required>' +
+          '</div>' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="pf-pass2">Ulangi Password Baru</label>' +
+            '<input id="pf-pass2" class="form-control" type="password" autocomplete="new-password" placeholder="Ulangi password baru" required>' +
+          '</div>' +
+          '<button type="submit" class="btn btn-primary btn-block" id="pf-btn-pass">Ubah Password</button>' +
+        '</form>' +
+      '</div>';
+
+    const msgBox = document.getElementById("pf-msg");
+    function showMsg(text, isErr) {
+      msgBox.className = "alert-banner " + (isErr ? "danger" : "info");
+      msgBox.textContent = text;
+    }
+
+    // Ambil no_wa terbaru dari server
+    Supa.callEdgeFunction("profil-saya", { method: "POST", body: { action: "get" } }).then(function (res) {
+      const curEl = document.getElementById("pf-wa-cur");
+      if (!curEl) return;
+      if (res.ok && res.data && res.data.profile) {
+        const wa = res.data.profile.no_wa || "-";
+        curEl.textContent = "Nomor WA aktif: " + (wa !== "-" && Auth.formatWaDisplay ? Auth.formatWaDisplay(wa) : wa);
+        if (res.data.profile.nama_lengkap) {
+          document.getElementById("pf-nama").value = res.data.profile.nama_lengkap;
+        }
+      } else {
+        curEl.textContent = "Nomor WA aktif belum dapat dimuat.";
+      }
+    });
+
+    // Simpan Nama
+    document.getElementById("pf-btn-nama").addEventListener("click", function () {
+      const nama = document.getElementById("pf-nama").value.trim();
+      if (nama.length < 2) { showMsg("Nama lengkap minimal 2 karakter.", true); return; }
+      const btn = document.getElementById("pf-btn-nama");
+      btn.disabled = true; btn.textContent = "...";
+      Supa.callEdgeFunction("profil-saya", { method: "POST", body: { action: "update_name", nama_lengkap: nama } }).then(function (res) {
+        btn.disabled = false; btn.textContent = "Simpan";
+        if (!res.ok) { showMsg(res.error || "Gagal menyimpan nama.", true); return; }
+        profile.nama_lengkap = nama;
+        showMsg("Nama berhasil diperbarui.", false);
+        UI.toast("Nama berhasil diperbarui.", "success");
+      });
+    });
+
+    // Ganti Nomor WA + Modal OTP
+    document.getElementById("pf-btn-wa").addEventListener("click", function () {
+      const wa = document.getElementById("pf-wa").value.trim();
+      if (!wa) { showMsg("Masukkan Nomor WA baru terlebih dahulu.", true); return; }
+      const btn = document.getElementById("pf-btn-wa");
+      btn.disabled = true; btn.textContent = "Mengirim...";
+      Supa.callEdgeFunction("profil-saya", { method: "POST", body: { action: "request_wa_otp", no_wa: wa } }).then(function (res) {
+        btn.disabled = false; btn.textContent = "Kirim OTP";
+        if (!res.ok || !res.data || !res.data.otp_id) {
+          showMsg((res && res.error) || "Gagal mengirim OTP.", true);
+          return;
+        }
+        const otpId = res.data.otp_id;
+        const mRoot = document.getElementById("modal-root");
+        mRoot.hidden = false;
+        mRoot.innerHTML =
+          '<div class="modal-card" role="dialog" aria-modal="true">' +
+            '<h3 class="modal-title">Verifikasi Nomor WA Baru</h3>' +
+            '<p class="text-sm" style="margin-top:0;color:var(--slate-600);">Masukkan 6 digit kode OTP yang dikirim ke <strong>' + UI.escapeHtml(res.data.no_wa_masked || wa) + '</strong>.</p>' +
+            '<div id="pf-m-err" class="alert-banner danger hidden" style="margin-bottom:10px;"></div>' +
+            '<form id="pf-m-form">' +
+              '<div class="form-group"><input id="pf-m-otp" class="form-control mono" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="text-align:center;font-size:20px;letter-spacing:4px;" required></div>' +
+              '<div class="modal-actions">' +
+                '<button type="button" class="btn btn-outline" id="pf-m-cancel">Batal</button>' +
+                '<button type="submit" class="btn btn-primary" id="pf-m-verify">Verifikasi &amp; Simpan</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>';
+        const closeM = function () { mRoot.hidden = true; mRoot.innerHTML = ""; };
+        document.getElementById("pf-m-cancel").addEventListener("click", closeM);
+        document.getElementById("pf-m-otp").focus();
+        document.getElementById("pf-m-form").addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          const mErr = document.getElementById("pf-m-err");
+          mErr.classList.add("hidden");
+          const code = document.getElementById("pf-m-otp").value.trim();
+          const vBtn = document.getElementById("pf-m-verify");
+          vBtn.disabled = true; vBtn.textContent = "Memverifikasi...";
+          Supa.callEdgeFunction("profil-saya", {
+            method: "POST",
+            body: { action: "verify_wa_change", otp_id: otpId, otp_code: code }
+          }).then(function (vRes) {
+            vBtn.disabled = false; vBtn.textContent = "Verifikasi & Simpan";
+            if (!vRes.ok) {
+              mErr.textContent = vRes.error || "Kode OTP salah.";
+              mErr.classList.remove("hidden");
+              return;
+            }
+            closeM();
+            document.getElementById("pf-wa").value = "";
+            document.getElementById("pf-wa-cur").textContent = "Nomor WA aktif: " + (Auth.formatWaDisplay ? Auth.formatWaDisplay(vRes.data.no_wa) : vRes.data.no_wa);
+            showMsg("Nomor WA berhasil diperbarui.", false);
+            UI.toast("Nomor WA berhasil diperbarui.", "success");
+          });
+        });
+      });
+    });
+
+    // Ubah Password
+    document.getElementById("pf-form-pass").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const p1 = document.getElementById("pf-pass").value;
+      const p2 = document.getElementById("pf-pass2").value;
+      if (p1.length < 8) { showMsg("Password minimal 8 karakter.", true); return; }
+      if (p1 !== p2) { showMsg("Ulangi password tidak sama.", true); return; }
+      const btn = document.getElementById("pf-btn-pass");
+      btn.disabled = true; btn.textContent = "Menyimpan...";
+      Supa.callEdgeFunction("profil-saya", { method: "POST", body: { action: "update_password", password: p1 } }).then(function (res) {
+        btn.disabled = false; btn.textContent = "Ubah Password";
+        if (!res.ok) { showMsg(res.error || "Gagal memperbarui password.", true); return; }
+        document.getElementById("pf-pass").value = "";
+        document.getElementById("pf-pass2").value = "";
+        showMsg("Password berhasil diperbarui.", false);
+        UI.toast("Password berhasil diperbarui.", "success");
       });
     });
   }
