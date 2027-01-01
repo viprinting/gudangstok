@@ -68,7 +68,7 @@
         });
     }
 
-    function callFinalize(transaksiId, btnEl) {
+    function callFinalize(transaksiId, btnEl, openAfter) {
       const orig = btnEl.innerHTML;
       btnEl.disabled = true;
       btnEl.textContent = "Memproses...";
@@ -81,10 +81,21 @@
           UI.toast("Gagal menerbitkan PDF: " + (res.error || "Periksa server."), "error", 5000);
           return;
         }
-        if (res.data && res.data.signed_url) {
-          window.open(res.data.signed_url, "_blank", "noopener");
+        const d = res.data || {};
+        if (openAfter && d.signed_url) {
+          window.open(d.signed_url, "_blank", "noopener");
         }
-        UI.toast("Bukti PDF siap (" + ((res.data && res.data.status_ttd) || "SIGNED") + ").", "success");
+        const bgQueued = Boolean(
+          (d.telegram && d.telegram.queued) ||
+          (d.drive && d.drive.queued) ||
+          (d.wa_notif && d.wa_notif.queued)
+        );
+        UI.toast(
+          bgQueued
+            ? "Bukti PDF siap (" + (d.status_ttd || "SIGNED") + "). Pengiriman arsip berjalan di latar belakang."
+            : "Bukti PDF siap (" + (d.status_ttd || "SIGNED") + ").",
+          "success"
+        );
         loadArsip();
       });
     }
@@ -102,7 +113,24 @@
           UI.toast("Retry distribusi gagal: " + (res.error || "Periksa konfigurasi Telegram/Drive."), "error", 5000);
           return;
         }
-        UI.toast("Distribusi Telegram/Drive berhasil diulang.", "success");
+        const d = res.data || {};
+        const fails = [];
+        const oks = [];
+        if (d.telegram) {
+          if (d.telegram.ok) oks.push("Telegram");
+          else fails.push("Telegram: " + (d.telegram.error || "gagal"));
+        }
+        if (d.drive) {
+          if (d.drive.ok) oks.push("Google Drive");
+          else fails.push("Google Drive: " + (d.drive.error || "gagal"));
+        }
+        if (fails.length > 0 && oks.length > 0) {
+          UI.toast("Sebagian berhasil (" + oks.join(", ") + "). Gagal - " + fails.join(" | "), "warning", 6500);
+        } else if (fails.length > 0) {
+          UI.toast("Retry gagal - " + fails.join(" | "), "error", 7000);
+        } else {
+          UI.toast("Distribusi " + (oks.length ? oks.join(" & ") : "Telegram/Drive") + " berhasil diulang.", "success");
+        }
         loadArsip();
       });
     }
@@ -174,7 +202,7 @@
                               "<td class=\"text-sm\">" + UI.escapeHtml(UI.formatWitaDateTime(r.created_at)) + "</td>" +
                               "<td><div class=\"flex flex-wrap gap-2\">" +
                                 (r.status === "SELESAI"
-                                  ? "<button type=\"button\" class=\"btn btn-primary btn-sm\" data-ar-fin=\"" + UI.escapeHtml(r.id) + "\">" + (stTtd === "SIGNED" ? "Unduh PDF" : "Terbitkan PDF") + "</button>"
+                                  ? "<button type=\"button\" class=\"btn btn-primary btn-sm\" data-ar-fin=\"" + UI.escapeHtml(r.id) + "\" data-ar-open=\"" + (stTtd === "SIGNED" ? "1" : "0") + "\">" + (stTtd === "SIGNED" ? "Unduh PDF" : "Terbitkan PDF") + "</button>"
                                   : "") +
                                 (isMgr && stTtd === "SIGNED"
                                   ? "<button type=\"button\" class=\"btn btn-soft btn-sm\" data-ar-retry=\"" + UI.escapeHtml(r.id) + "\">Retry Dist.</button>"
@@ -209,7 +237,7 @@
       });
       container.querySelectorAll("[data-ar-fin]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          callFinalize(btn.getAttribute("data-ar-fin"), btn);
+          callFinalize(btn.getAttribute("data-ar-fin"), btn, btn.getAttribute("data-ar-open") === "1");
         });
       });
       container.querySelectorAll("[data-ar-retry]").forEach(function (btn) {
