@@ -32,9 +32,9 @@
       title: "Katalog Barang",
       shortLabel: "Katalog",
       icon: "layers",
-      roles: ["kepala_gudang", "owner"],
+      roles: ["guest", "kepala_gudang", "owner"],
       public: false,
-      mobileRoles: ["kepala_gudang"],
+      mobileRoles: ["guest", "kepala_gudang"],
       stageHint: "Tahap 7"
     },
     {
@@ -241,6 +241,9 @@
             "</button>" +
           "</form>" +
           '<div class="mt-3" style="padding-top:14px;border-top:1px solid var(--border-soft);text-align:center;">' +
+            '<a href="#/daftar" class="btn btn-outline btn-block" style="margin-bottom:8px;">' +
+              UI.icon("users") + "<span>Daftar Akun Baru (OTP WA)</span>" +
+            "</a>" +
             '<a href="#/verifikasi" class="btn btn-soft btn-block">' +
               UI.icon("shield") + "<span>Cek Keaslian Bukti PDF (Publik)</span>" +
             "</a>" +
@@ -280,7 +283,8 @@
           return;
         }
         UI.toast("Selamat datang, " + res.profile.nama_lengkap + ".", "success");
-        const nextRoute = params && params.next ? String(params.next) : "/dashboard";
+        const defaultHome = res.profile.role === "guest" ? "/katalog" : "/dashboard";
+        const nextRoute = (params && params.next && res.profile.role !== "guest") ? String(params.next) : defaultHome;
         navigate(nextRoute);
       });
     });
@@ -699,6 +703,127 @@
     }
   }
 
+  function renderSignupView(root) {
+    root.innerHTML =
+      '<div class="auth-page">' +
+        '<div class="auth-card">' +
+          '<div class="auth-brand">' +
+            '<img src="./assets/icon.svg" alt="Ikon Gudang Stok">' +
+            '<div>' +
+              '<div style="font-size:18px;font-weight:800;color:var(--emerald-900);">Daftar Akun (OTP WA)</div>' +
+              '<div class="text-sm" style="color:var(--slate-600);">' + UI.escapeHtml(CFG.APP_NAME || "Gudang Stok BLIMI") + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div id="sg-err" class="alert-banner danger hidden" style="margin-bottom:12px;"></div>' +
+          '<div id="sg-ok" class="alert-banner info hidden" style="margin-bottom:12px;"></div>' +
+          '<form id="sg-step1">' +
+            '<div class="form-group">' +
+              '<label class="form-label" for="sg-nama">Nama Lengkap</label>' +
+              '<input id="sg-nama" class="form-control" type="text" placeholder="Contoh: Siti" required>' +
+            '</div>' +
+            '<div class="form-group">' +
+              '<label class="form-label" for="sg-wa">Nomor WhatsApp</label>' +
+              '<input id="sg-wa" class="form-control" type="tel" inputmode="tel" placeholder="081234567890" required>' +
+            '</div>' +
+            '<div class="form-group">' +
+              '<label class="form-label" for="sg-role">Jenis Akun</label>' +
+              '<select id="sg-role" class="form-control">' +
+                '<option value="guest">Tamu Katalog (Langsung Aktif)</option>' +
+                '<option value="staf">Staf Gudang (Perlu Persetujuan Admin)</option>' +
+              '</select>' +
+            '</div>' +
+            '<button type="submit" class="btn btn-primary btn-block" id="sg-btn-otp">Kirim Kode OTP via WhatsApp</button>' +
+          '</form>' +
+          '<form id="sg-step2" class="hidden" style="margin-top:12px;">' +
+            '<div class="form-group">' +
+              '<label class="form-label" for="sg-otp">Kode OTP (6 digit)</label>' +
+              '<input id="sg-otp" class="form-control mono" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required>' +
+            '</div>' +
+            '<div class="form-group">' +
+              '<label class="form-label" for="sg-pass">Password Baru (min. 8 karakter)</label>' +
+              '<input id="sg-pass" class="form-control" type="password" placeholder="Minimal 8 karakter" required>' +
+            '</div>' +
+            '<button type="submit" class="btn btn-primary btn-block" id="sg-btn-verify">Verifikasi &amp; Buat Akun</button>' +
+          '</form>' +
+          '<div class="mt-3" style="padding-top:12px;border-top:1px solid var(--border-soft);text-align:center;">' +
+            '<a href="#/login" class="btn btn-outline btn-block">Kembali ke Login</a>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    let otpId = null;
+    const errBox = document.getElementById("sg-err");
+    const okBox = document.getElementById("sg-ok");
+    const f1 = document.getElementById("sg-step1");
+    const f2 = document.getElementById("sg-step2");
+
+    function showErr(msg) {
+      okBox.classList.add("hidden");
+      errBox.textContent = msg;
+      errBox.classList.remove("hidden");
+    }
+    function showOk(msg) {
+      errBox.classList.add("hidden");
+      okBox.textContent = msg;
+      okBox.classList.remove("hidden");
+    }
+
+    f1.addEventListener("submit", function (e) {
+      e.preventDefault();
+      const btn = document.getElementById("sg-btn-otp");
+      btn.disabled = true;
+      btn.textContent = "Mengirim OTP...";
+      Supa.callEdgeFunction("daftar-akun-wa", {
+        method: "POST",
+        body: {
+          action: "request_otp",
+          nama_lengkap: document.getElementById("sg-nama").value.trim(),
+          no_wa: document.getElementById("sg-wa").value.trim(),
+          requested_role: document.getElementById("sg-role").value
+        }
+      }).then(function (res) {
+        btn.disabled = false;
+        btn.textContent = "Kirim Kode OTP via WhatsApp";
+        if (!res.ok || !res.data || !res.data.otp_id) {
+          showErr((res && res.error) || "Gagal mengirim OTP.");
+          return;
+        }
+        otpId = res.data.otp_id;
+        showOk("Kode OTP dikirim ke " + (res.data.no_wa_masked || "WhatsApp Anda") + ". Berlaku 3 menit.");
+        f2.classList.remove("hidden");
+        document.getElementById("sg-otp").focus();
+      });
+    });
+
+    f2.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (!otpId) { showErr("Minta kode OTP terlebih dahulu."); return; }
+      const btn = document.getElementById("sg-btn-verify");
+      btn.disabled = true;
+      btn.textContent = "Memverifikasi...";
+      Supa.callEdgeFunction("daftar-akun-wa", {
+        method: "POST",
+        body: {
+          action: "verify_and_signup",
+          otp_id: otpId,
+          otp_code: document.getElementById("sg-otp").value.trim(),
+          password: document.getElementById("sg-pass").value
+        }
+      }).then(function (res) {
+        btn.disabled = false;
+        btn.textContent = "Verifikasi & Buat Akun";
+        if (!res.ok || !res.data) {
+          showErr((res && res.error) || "Verifikasi OTP gagal.");
+          return;
+        }
+        showOk(res.data.message || "Akun berhasil dibuat.");
+        f1.classList.add("hidden");
+        f2.classList.add("hidden");
+        UI.toast(res.data.message || "Pendaftaran berhasil.", "success", 6000);
+      });
+    });
+  }
+
   function renderCurrentRoute() {
     const root = document.getElementById("app");
     if (!root) return;
@@ -708,9 +833,14 @@
     const params = parsed.params;
     currentPath = path;
 
+    if (path === "/daftar") {
+      renderSignupView(root);
+      return;
+    }
+
     if (path === "/login") {
       if (Auth.isAuthenticated()) {
-        navigate("/dashboard");
+        navigate(Auth.getRole() === "guest" ? "/katalog" : "/dashboard");
         return;
       }
       renderLoginView(root, params);
@@ -731,8 +861,9 @@
     }
 
     if (!Auth.hasRole(route.roles)) {
+      const fallbackHome = Auth.getRole() === "guest" ? "/katalog" : "/dashboard";
       UI.toast("Akses ditolak untuk peran " + Auth.getRoleLabel(Auth.getRole()) + ".", "warning");
-      navigate("/dashboard");
+      navigate(fallbackHome);
       return;
     }
 

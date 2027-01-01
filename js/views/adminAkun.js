@@ -188,6 +188,43 @@
       el.style.color = "#047857";
     }
 
+    function approveRow(row, targetRole) {
+      UI.confirmModal({
+        title: "Setujui Pendaftaran?",
+        message: "Akun " + row.nama_lengkap + " akan diaktifkan sebagai " + Auth.getRoleLabel(targetRole) + ".",
+        confirmText: "Setujui"
+      }).then(function (yes) {
+        if (!yes) return;
+        Supa.callEdgeFunction("kelola-akun-gudang", {
+          method: "POST",
+          body: { action: "approve_signup", user_id: row.user_id, role: targetRole }
+        }).then(function (res) {
+          if (!res.ok) { UI.toast("Gagal menyetujui: " + (res.error || "-"), "error"); return; }
+          UI.toast("Akun " + row.nama_lengkap + " disetujui sebagai " + Auth.getRoleLabel(targetRole) + ".", "success");
+          loadProfiles();
+        });
+      });
+    }
+
+    function rejectRow(row) {
+      UI.confirmModal({
+        title: "Tolak Pendaftaran?",
+        message: "Akun " + row.nama_lengkap + " akan ditolak dan tetap nonaktif.",
+        confirmText: "Tolak",
+        danger: true
+      }).then(function (yes) {
+        if (!yes) return;
+        Supa.callEdgeFunction("kelola-akun-gudang", {
+          method: "POST",
+          body: { action: "reject_signup", user_id: row.user_id, alasan_tolak: "Ditolak oleh admin." }
+        }).then(function (res) {
+          if (!res.ok) { UI.toast("Gagal menolak: " + (res.error || "-"), "error"); return; }
+          UI.toast("Pendaftaran " + row.nama_lengkap + " ditolak.", "info");
+          loadProfiles();
+        });
+      });
+    }
+
     function toggleAktif(row) {
       if (!canToggleRow(row) || !state.edgeAvailable) return;
       const nextVal = !row.aktif;
@@ -497,6 +534,11 @@
                       "<tbody>" +
                         state.rows.map(function (r, idx) {
                           const btns = [];
+                          if (state.edgeAvailable && r.status_approval === "pending" && canManage) {
+                            btns.push("<button type=\"button\" class=\"btn btn-sm btn-primary\" data-ak-approve-staf=\"" + idx + "\">Setujui Staf</button>");
+                            btns.push("<button type=\"button\" class=\"btn btn-sm btn-soft\" data-ak-approve-guest=\"" + idx + "\">Guest</button>");
+                            btns.push("<button type=\"button\" class=\"btn btn-sm btn-outline\" data-ak-reject=\"" + idx + "\">Tolak</button>");
+                          }
                           if (state.edgeAvailable && canEditRow(r)) {
                             btns.push("<button type=\"button\" class=\"btn btn-sm btn-soft\" data-ak-edit=\"" + idx + "\">" + (r.is_wa_email ? "Edit" : "Ubah WA") + "</button>");
                           }
@@ -513,7 +555,7 @@
                               "<td>" + renderWaCell(r) + "</td>" +
                               "<td>" + UI.escapeHtml(Auth.getRoleLabel(r.role)) + "</td>" +
                               "<td>" + UI.escapeHtml(r.cabang) + "</td>" +
-                              "<td>" + (r.aktif ? "<span class=\"badge badge-emerald\">Aktif</span>" : "<span class=\"badge badge-rose\">Nonaktif</span>") + "</td>" +
+                              "<td>" + (r.status_approval === "pending" ? "<span class=\"badge badge-amber\">Pending</span>" : (r.status_approval === "rejected" ? "<span class=\"badge badge-rose\">Ditolak</span>" : (r.aktif ? "<span class=\"badge badge-emerald\">Aktif</span>" : "<span class=\"badge badge-rose\">Nonaktif</span>"))) + "</td>" +
                               (canManage && state.edgeAvailable
                                 ? "<td><div class=\"flex gap-2 flex-wrap\">" + (btns.length ? btns.join("") : "<span class=\"text-sm\" style=\"color:var(--slate-500);\">Terproteksi</span>") + "</div></td>"
                                 : "") +
@@ -580,6 +622,21 @@
       container.querySelectorAll("[data-ak-reset]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           openResetForm(state.rows[Number(btn.getAttribute("data-ak-reset"))]);
+        });
+      });
+      container.querySelectorAll("[data-ak-approve-staf]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          approveRow(state.rows[Number(btn.getAttribute("data-ak-approve-staf"))], "staf");
+        });
+      });
+      container.querySelectorAll("[data-ak-approve-guest]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          approveRow(state.rows[Number(btn.getAttribute("data-ak-approve-guest"))], "guest");
+        });
+      });
+      container.querySelectorAll("[data-ak-reject]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          rejectRow(state.rows[Number(btn.getAttribute("data-ak-reject"))]);
         });
       });
       container.querySelectorAll("[data-ak-toggle]").forEach(function (btn) {

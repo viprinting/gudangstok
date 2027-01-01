@@ -1,5 +1,5 @@
 /* Service Worker Gudang Stok BLIMI - Anti-Cache Mutasi & Verifikasi */
-const CACHE_NAME = "gudang-stok-pwa-v21";
+const CACHE_NAME = "gudang-stok-pwa-v22";
 
 const SHELL_ASSETS = [
   "./",
@@ -10,15 +10,15 @@ const SHELL_ASSETS = [
   "./js/config.js?v=2",
   "./js/ui.js?v=4",
   "./js/supabaseClient.js?v=1",
-  "./js/auth.js?v=2",
-  "./js/app.js?v=6",
-  "./js/views/stokMasuk.js?v=4",
+  "./js/auth.js?v=3",
+  "./js/app.js?v=7",
+  "./js/views/stokMasuk.js?v=5",
   "./js/views/pengajuan.js?v=5",
   "./js/views/packing.js?v=11",
   "./js/views/serahTerima.js?v=11",
   "./js/views/arsip.js?v=5",
   "./js/views/verifikasi.js?v=7",
-  "./js/views/adminAkun.js?v=6"
+  "./js/views/adminAkun.js?v=7"
 ];
 
 const BYPASS_HOSTS = [
@@ -42,6 +42,7 @@ const BYPASS_PATH_PATTERNS = [
   "kirim-draft-telegram",
   "psre-webhook",
   "kelola-akun-gudang",
+  "daftar-akun-wa",
   "otp-serah-terima"
 ];
 

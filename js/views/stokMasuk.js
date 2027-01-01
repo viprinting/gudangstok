@@ -1085,6 +1085,7 @@
   function renderKatalogView(container, ctx) {
     const profile = ctx.profile;
     const draft = getDraftForProfile(profile);
+    const isGuest = Auth.isGuest ? Auth.isGuest() : (ctx.role === "guest");
 
     function renderKatalogTableOnly() {
       const rootEl = document.getElementById("cat-root");
@@ -1153,7 +1154,7 @@
 
       wrap.innerHTML =
         '<div class="table-wrap"><table class="data-table">' +
-          "<thead><tr><th>SKU / Barcode</th><th>Nama Barang</th><th>Stok</th><th>Min</th><th>Satuan</th><th>Aksi</th></tr></thead>" +
+          "<thead><tr><th>SKU / Barcode</th><th>Nama Barang</th><th>Stok</th><th>Min</th><th>Satuan</th>" + (isGuest ? "" : "<th>Aksi</th>") + "</tr></thead>" +
           "<tbody>" +
             filtered.map(function (it) {
               const isLow = it.stok_saat_ini <= it.stok_minimum;
@@ -1164,7 +1165,7 @@
                   '<td><span class="badge ' + (isLow ? "badge-rose" : "badge-emerald") + '">' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + "</span></td>" +
                   "<td>" + UI.escapeHtml(UI.formatNumber(it.stok_minimum)) + "</td>" +
                   "<td>" + UI.escapeHtml(it.satuan) + "</td>" +
-                  '<td><button type="button" class="btn btn-soft btn-sm" data-cat-pick="' + UI.escapeHtml(it.id) + '">+ Mutasi</button></td>' +
+                  (isGuest ? '' : '<td><button type="button" class="btn btn-soft btn-sm" data-cat-pick="' + UI.escapeHtml(it.id) + '">+ Mutasi</button></td>') +
                 "</tr>"
               );
             }).join("") +
@@ -1193,7 +1194,7 @@
             '<div><h3 class="card-title">Katalog Master Barang</h3><p class="card-sub">Data dari public.master_barang</p></div>' +
             '<div class="flex flex-wrap gap-2">' +
               '<button type="button" class="btn btn-outline btn-sm" id="cat-refresh">' + UI.icon("refresh") + "<span>Muat Ulang</span></button>" +
-              '<button type="button" class="btn btn-primary btn-sm" id="cat-add">+ Tambah Barang</button>' +
+              (isGuest ? '' : '<button type="button" class="btn btn-primary btn-sm" id="cat-add">+ Tambah Barang</button>') +
             "</div>" +
           "</div>" +
           '<div class="flex flex-wrap items-center gap-2" style="margin-bottom:12px;">' +
@@ -1210,7 +1211,8 @@
     document.getElementById("cat-refresh").addEventListener("click", function () {
       fetchSharedCatalog(true, renderKatalogTableOnly);
     });
-    document.getElementById("cat-add").addEventListener("click", function () {
+    const catAddBtn = document.getElementById("cat-add");
+    if (catAddBtn) catAddBtn.addEventListener("click", function () {
       openAddBarangModal(renderKatalogTableOnly);
     });
     const cs = document.getElementById("cat-search");

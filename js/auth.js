@@ -3,6 +3,7 @@
   "use strict";
 
   const ROLE_LABELS = {
+    guest: "Tamu (Katalog)",
     staf: "Staf",
     kepala_gudang: "Kepala Gudang",
     owner: "Owner"
@@ -89,7 +90,7 @@
 
     return client
       .from("gudang_profil")
-      .select("user_id, nama_lengkap, role, cabang, aktif")
+      .select("user_id, nama_lengkap, role, cabang, aktif, status_approval, requested_role, alasan_tolak")
       .eq("user_id", userId)
       .maybeSingle()
       .then(function (res) {
@@ -99,10 +100,16 @@
         if (!res.data) {
           return { ok: false, profile: null, error: "Akun belum terdaftar pada tabel public.gudang_profil." };
         }
+        if (res.data.status_approval === "pending") {
+          return { ok: false, profile: null, error: "Pendaftaran akun Anda sedang menunggu persetujuan Kepala Gudang / Owner." };
+        }
+        if (res.data.status_approval === "rejected") {
+          return { ok: false, profile: null, error: "Pendaftaran akun ditolak" + (res.data.alasan_tolak ? ": " + res.data.alasan_tolak : ".") };
+        }
         if (res.data.aktif !== true) {
           return { ok: false, profile: null, error: "Akun gudang ini berstatus nonaktif. Hubungi Owner / Kepala Gudang." };
         }
-        if (["staf", "kepala_gudang", "owner"].indexOf(res.data.role) === -1) {
+        if (["guest", "staf", "kepala_gudang", "owner"].indexOf(res.data.role) === -1) {
           return { ok: false, profile: null, error: "Peran akun tidak valid." };
         }
         return { ok: true, profile: res.data, error: null };
@@ -255,6 +262,10 @@
     return allowedRoles.indexOf(role) !== -1;
   }
 
+  function isGuest() {
+    return getRole() === "guest";
+  }
+
   function isManager() {
     return hasRole(["kepala_gudang", "owner"]);
   }
@@ -277,6 +288,7 @@
     getRole: getRole,
     getRoleLabel: getRoleLabel,
     hasRole: hasRole,
+    isGuest: isGuest,
     isManager: isManager,
     getLastError: function () { return state.lastError; },
     onChange: onChange
