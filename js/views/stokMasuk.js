@@ -1085,7 +1085,15 @@
     loadCatalog(false);
   }
 
+  let katalogMountSeq = 0;
+  let katalogRealtimeCleanup = null;
+
   function renderKatalogView(container, ctx) {
+    if (typeof katalogRealtimeCleanup === "function") {
+      try { katalogRealtimeCleanup(); } catch (e) {}
+      katalogRealtimeCleanup = null;
+    }
+    const mountToken = ++katalogMountSeq;
     const profile = ctx.profile;
     const draft = getDraftForProfile(profile);
 
@@ -1321,7 +1329,7 @@
         "</div>" +
         '<div class="card">' +
           '<div class="card-header">' +
-            '<div><h3 class="card-title">Katalog Master Barang</h3><p class="card-sub">Data dari public.master_barang</p></div>' +
+            '<div><h3 class="card-title">Katalog Master Barang</h3><p class="card-sub">Data dari public.master_barang &middot; <span id="cat-rt-status" style="font-weight:600;color:var(--slate-500);">Menghubungkan live...</span></p></div>' +
             '<div class="flex flex-wrap gap-2">' +
               '<button type="button" class="btn btn-outline btn-sm" id="cat-refresh">' + UI.icon("refresh") + "<span>Muat Ulang</span></button>" +
               (isGuest ? '' : '<button type="button" class="btn btn-primary btn-sm" id="cat-add">+ Tambah Barang</button>') +
@@ -1356,8 +1364,344 @@
       renderKatalogTableOnly();
     });
 
+    let rtChannel = null;
+    let rtRenderTimer = null;
+    let rtPollTimer = null;
+    let rtSyncBusy = false;
+    let rtHasSubscribedOnce = false;
+    let rtLastUpdatedLabel = "";
+    let rtCurrentState = "connecting";
+    let rtDisposed = false;
+
+    function isActiveKatalogMount() {
+      return !rtDisposed && katalogMountSeq === mountToken && Boolean(document.getElementById("cat-root"));
+    }
+
+    function formatWitaNowTime() {
+      try {
+        return new Intl.DateTimeFormat("id-ID", {
+          timeZone: "Asia/Makassar",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false
+        }).format(new Date()).replace(/\./g, ":") + " WITA";
+      } catch (e) {
+        return "";
+      }
+    }
+
+    function updateRtBadge(status, labelOverride) {
+      if (status) rtCurrentState = status;
+      const el = document.getElementById("cat-rt-status");
+      if (!el) return;
+      const timeSuffix = rtLastUpdatedLabel ? " (update " + rtLastUpdatedLabel + ")" : "";
+      if (rtCurrentState === "live") {
+        el.style.color = "#059669";
+        el.textContent = (labelOverride || "Live Real-Time") + timeSuffix;
+      } else if (rtCurrentState === "fallback") {
+        el.style.color = "#d97706";
+        el.textContent = (labelOverride || "Sinkron otomatis 15 dtk") + timeSuffix;
+      } else if (rtCurrentState === "offline") {
+        el.style.color = "#64748b";
+        el.textContent = labelOverride || "Offline (mode manual)";
+      } else {
+        el.style.color = "#64748b";
+        el.textContent = labelOverride || "Menghubungkan live...";
+      }
+    }
+
+    function mapRealtimeRow(row, existing) {
+      const base = existing ? Object.assign({}, existing) : {
+        id: "",
+        sku: "",
+        barcode_sku: "",
+        nama_barang: "",
+        satuan: "pcs",
+        stok_minimum: 0,
+        stok_saat_ini: 0,
+        media_folder_id: "",
+        media_folder_url: "",
+        media_folder_name: ""
+      };
+      if (row && row.id != null) base.id = String(row.id);
+      if (row && Object.prototype.hasOwnProperty.call(row, "sku")) base.sku = String(row.sku || "");
+      if (row && Object.prototype.hasOwnProperty.call(row, "barcode_sku")) base.barcode_sku = String(row.barcode_sku || "");
+      if (row && Object.prototype.hasOwnProperty.call(row, "nama_barang")) base.nama_barang = String(row.nama_barang || "");
+      if (row && Object.prototype.hasOwnProperty.call(row, "satuan")) base.satuan = String(row.satuan || "pcs");
+      if (row && Object.prototype.hasOwnProperty.call(row, "stok_minimum")) {
+        const mn = Number(row.stok_minimum);
+        base.stok_minimum = Number.isFinite(mn) ? mn : 0;
+      }
+      if (row && Object.prototype.hasOwnProperty.call(row, "stok_saat_ini")) {
+        const st = Number(row.stok_saat_ini);
+        base.stok_saat_ini = Number.isFinite(st) ? st : 0;
+      }
+      if (row && Object.prototype.hasOwnProperty.call(row, "media_folder_id")) base.media_folder_id = String(row.media_folder_id || "");
+      if (row && Object.prototype.hasOwnProperty.call(row, "media_folder_url")) base.media_folder_url = String(row.media_folder_url || "");
+      if (row && Object.prototype.hasOwnProperty.call(row, "media_folder_name")) base.media_folder_name = String(row.media_folder_name || "");
+      return base;
+    }
+
+    function scheduleKatalogRender() {
+      if (rtRenderTimer) clearTimeout(rtRenderTimer);
+      rtRenderTimer = setTimeout(function () {
+        rtRenderTimer = null;
+        if (!isActiveKatalogMount()) {
+          cleanupRealtime();
+          return;
+        }
+        renderKatalogTableOnly();
+        updateRtBadge(rtCurrentState);
+      }, 120);
+    }
+
+    function sortCatalogItems(list) {
+      list.sort(function (a, b) {
+        return String(a.nama_barang || "").localeCompare(String(b.nama_barang || ""), "id", { sensitivity: "base" });
+      });
+    }
+
+    function silentRefreshCatalog() {
+      if (!isActiveKatalogMount() || !Supa.isConfigured() || rtSyncBusy) return;
+      if (!sharedCatalog.loaded) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        updateRtBadge("offline");
+        return;
+      }
+      const client = Supa.getClient();
+      if (!client) return;
+
+      rtSyncBusy = true;
+      client
+        .from("master_barang")
+        .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini, media_folder_id, media_folder_url, media_folder_name", { count: "exact" })
+        .order("nama_barang", { ascending: true })
+        .range(0, 999)
+        .then(function (res) {
+          rtSyncBusy = false;
+          if (!isActiveKatalogMount()) {
+            cleanupRealtime();
+            return;
+          }
+          if (!res || res.error || !Array.isArray(res.data)) return;
+          const oldById = {};
+          for (let i = 0; i < sharedCatalog.items.length; i++) {
+            oldById[String(sharedCatalog.items[i].id)] = sharedCatalog.items[i];
+          }
+          sharedCatalog.items = res.data.map(function (r) {
+            return mapRealtimeRow(r, oldById[String(r.id)]);
+          });
+          sharedCatalog.totalCount = typeof res.count === "number" ? res.count : sharedCatalog.items.length;
+          sharedCatalog.error = null;
+          sharedCatalog.loaded = true;
+          rtLastUpdatedLabel = formatWitaNowTime();
+          scheduleKatalogRender();
+        }, function () {
+          rtSyncBusy = false;
+        });
+    }
+
+    function stopFallbackPolling() {
+      if (rtPollTimer) {
+        clearInterval(rtPollTimer);
+        rtPollTimer = null;
+      }
+    }
+
+    function startFallbackPolling() {
+      if (rtPollTimer || !isActiveKatalogMount()) return;
+      updateRtBadge("fallback");
+      rtPollTimer = setInterval(function () {
+        if (!isActiveKatalogMount()) {
+          cleanupRealtime();
+          return;
+        }
+        silentRefreshCatalog();
+      }, 15000);
+    }
+
+    function handleRealtimeChange(payload) {
+      if (!isActiveKatalogMount()) {
+        cleanupRealtime();
+        return;
+      }
+      if (!sharedCatalog.loaded || !payload) return;
+      const ev = payload.eventType;
+      const items = sharedCatalog.items;
+
+      if (ev === "DELETE") {
+        const oldId = payload.old && payload.old.id != null ? String(payload.old.id) : "";
+        if (!oldId) {
+          silentRefreshCatalog();
+          return;
+        }
+        const beforeLen = items.length;
+        sharedCatalog.items = items.filter(function (it) { return String(it.id) !== oldId; });
+        if (sharedCatalog.items.length < beforeLen) {
+          if (sharedCatalog.totalCount > 0) {
+            sharedCatalog.totalCount = Math.max(0, sharedCatalog.totalCount - (beforeLen - sharedCatalog.items.length));
+          }
+          rtLastUpdatedLabel = formatWitaNowTime();
+          scheduleKatalogRender();
+        }
+        return;
+      }
+
+      const row = payload.new;
+      if (!row || row.id == null) {
+        silentRefreshCatalog();
+        return;
+      }
+      const targetId = String(row.id);
+      let foundIdx = -1;
+      for (let i = 0; i < items.length; i++) {
+        if (String(items[i].id) === targetId) {
+          foundIdx = i;
+          break;
+        }
+      }
+
+      if (foundIdx !== -1) {
+        const oldName = items[foundIdx].nama_barang;
+        items[foundIdx] = mapRealtimeRow(row, items[foundIdx]);
+        if (oldName !== items[foundIdx].nama_barang) {
+          sortCatalogItems(items);
+        }
+      } else if (ev === "INSERT") {
+        const prevLen = items.length;
+        items.push(mapRealtimeRow(row, null));
+        sortCatalogItems(items);
+        if (sharedCatalog.totalCount >= prevLen) {
+          sharedCatalog.totalCount += 1;
+        }
+      } else {
+        silentRefreshCatalog();
+        return;
+      }
+
+      rtLastUpdatedLabel = formatWitaNowTime();
+      scheduleKatalogRender();
+    }
+
+    function onVisibilityChange() {
+      if (!isActiveKatalogMount()) {
+        cleanupRealtime();
+        return;
+      }
+      if (document.visibilityState === "visible") {
+        silentRefreshCatalog();
+      }
+    }
+
+    function onWindowOnline() {
+      if (!isActiveKatalogMount()) {
+        cleanupRealtime();
+        return;
+      }
+      silentRefreshCatalog();
+    }
+
+    function onWindowOffline() {
+      if (!isActiveKatalogMount()) {
+        cleanupRealtime();
+        return;
+      }
+      updateRtBadge("offline");
+    }
+
+    function onHashChange() {
+      const h = String(window.location.hash || "").split("?")[0];
+      if (h !== "#/katalog" || !document.getElementById("cat-root")) {
+        cleanupRealtime();
+      }
+    }
+
+    function cleanupRealtime() {
+      if (rtDisposed) return;
+      rtDisposed = true;
+      stopFallbackPolling();
+      if (rtRenderTimer) {
+        clearTimeout(rtRenderTimer);
+        rtRenderTimer = null;
+      }
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onWindowOnline);
+      window.removeEventListener("offline", onWindowOffline);
+      window.removeEventListener("hashchange", onHashChange);
+      if (rtChannel) {
+        const ch = rtChannel;
+        rtChannel = null;
+        try {
+          const client = Supa.getClient();
+          if (client && typeof client.removeChannel === "function") {
+            client.removeChannel(ch);
+          } else if (typeof ch.unsubscribe === "function") {
+            ch.unsubscribe();
+          }
+        } catch (e) {}
+      }
+      if (katalogRealtimeCleanup === cleanupRealtime) {
+        katalogRealtimeCleanup = null;
+      }
+    }
+
+    function startRealtimeSubscription() {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      window.addEventListener("online", onWindowOnline);
+      window.addEventListener("offline", onWindowOffline);
+      window.addEventListener("hashchange", onHashChange);
+
+      if (!Supa.isConfigured()) {
+        updateRtBadge("offline", "Supabase belum dikonfigurasi");
+        return;
+      }
+      const client = Supa.getClient();
+      if (!client || typeof client.channel !== "function") {
+        startFallbackPolling();
+        return;
+      }
+
+      try {
+        rtChannel = client
+          .channel("katalog-master-barang-" + mountToken)
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "master_barang" },
+            handleRealtimeChange
+          )
+          .subscribe(function (status) {
+            if (!isActiveKatalogMount()) {
+              cleanupRealtime();
+              return;
+            }
+            if (status === "SUBSCRIBED") {
+              stopFallbackPolling();
+              updateRtBadge("live");
+              if (rtHasSubscribedOnce) {
+                silentRefreshCatalog();
+              } else {
+                rtHasSubscribedOnce = true;
+              }
+            } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+              startFallbackPolling();
+            }
+          });
+      } catch (e) {
+        startFallbackPolling();
+      }
+    }
+
+    katalogRealtimeCleanup = cleanupRealtime;
+
+    const alreadyLoadedBeforeMount = Boolean(sharedCatalog.loaded);
     renderKatalogTableOnly();
     fetchSharedCatalog(false, renderKatalogTableOnly);
+    startRealtimeSubscription();
+    if (alreadyLoadedBeforeMount) {
+      silentRefreshCatalog();
+    }
   }
 
   if (window.GudangApp && typeof window.GudangApp.registerView === "function") {
