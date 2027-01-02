@@ -309,7 +309,7 @@
           '</div>' +
           '<div class="form-group">' +
             '<label class="form-label" for="mb-nama">Nama Barang</label>' +
-            '<input id="mb-nama" class="form-control" type="text" placeholder="Contoh: Plastik UV 14% 200 Micron" required>' +
+            '<input id="mb-nama" class="form-control" type="text" style="text-transform:uppercase;" placeholder="Contoh: PLASTIK UV 14% 200 MICRON" required>' +
           '</div>' +
           '<div class="flex gap-2">' +
             '<div class="form-group" style="flex:1;">' +
@@ -360,7 +360,7 @@
       const fallback = buildAutoCodes([], []);
       const sku = (skuInput.value.trim() || fallback.sku).toUpperCase();
       const barcode = barcodeInput.value.trim() || fallback.barcode;
-      const nama = namaInput.value.trim();
+      const nama = namaInput.value.trim().toUpperCase();
       const satuan = document.getElementById("mb-satuan").value.trim().toLowerCase() || "pcs";
       const minVal = parseNum(document.getElementById("mb-min").value);
       const awalVal = parseNum(document.getElementById("mb-awal").value);
@@ -378,6 +378,7 @@
 
       skuInput.value = sku;
       barcodeInput.value = barcode;
+      namaInput.value = nama;
 
       const saveBtn = document.getElementById("mb-save");
       saveBtn.disabled = true;
