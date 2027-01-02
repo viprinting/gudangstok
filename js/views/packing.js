@@ -528,7 +528,15 @@
           state.detailItems = (res.data || []).map(function (it) {
             const mb = Array.isArray(it.master_barang) ? it.master_barang[0] : it.master_barang;
             const diminta = Number(it.qty_diminta || 0);
-            const fisik = it.qty_fisik !== null && it.qty_fisik !== undefined ? Number(it.qty_fisik) : diminta;
+            const rawFisik = it.qty_fisik;
+            const parsedFisik = parseNum(rawFisik);
+            const isBelumDiisi =
+              rawFisik === null ||
+              rawFisik === undefined ||
+              String(rawFisik).trim() === "" ||
+              !Number.isFinite(parsedFisik) ||
+              (trx.status === "DIAJUKAN" && parsedFisik === 0 && diminta > 0);
+            const fisik = isBelumDiisi ? diminta : parsedFisik;
             return {
               id: it.id,
               barang_id: it.barang_id,
