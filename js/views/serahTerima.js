@@ -1,4 +1,4 @@
-/* View Scan Barcode/QR Serah-Terima (khusus Kepala Gudang/Owner, via rpc_konfirmasi_terima_qr + finalisasi PDF) */
+/* View Scan Barcode/QR Serah-Terima (Kepala Gudang/Owner/PLT aktif, via rpc_konfirmasi_terima_qr + finalisasi PDF) */
 (function () {
   "use strict";
 
@@ -56,16 +56,19 @@
 
   function renderSerahTerimaView(container, ctx) {
     const profile = (ctx && ctx.profile) || {};
-    const isMgr = Auth && typeof Auth.isManager === "function"
-      ? Auth.isManager()
-      : (profile.role === "kepala_gudang" || profile.role === "owner");
+    const isMgr = Auth && typeof Auth.isOpsManager === "function"
+      ? Auth.isOpsManager()
+      : (Auth && typeof Auth.isManager === "function"
+        ? Auth.isManager()
+        : (profile.role === "kepala_gudang" || profile.role === "owner"));
+    const pltInfo = (Auth && typeof Auth.getPltInfo === "function") ? Auth.getPltInfo() : null;
 
     if (!isMgr) {
       stopScannerQuietly();
       container.innerHTML =
         '<div id="st-root">' +
           '<div class="card">' +
-            '<div class="card-header"><div><h3 class="card-title">Scan Terima Khusus Kepala Gudang / Owner</h3><p class="card-sub">Alur serah-terima terbaru menggunakan OTP WA penerima</p></div></div>' +
+            '<div class="card-header"><div><h3 class="card-title">Scan Terima Khusus Kepala Gudang / Owner / PLT Aktif</h3><p class="card-sub">Alur serah-terima terbaru menggunakan OTP WA penerima</p></div></div>' +
             '<p class="text-sm" style="color:var(--slate-700);">Sebagai penerima barang, buka menu <strong>Pengajuan &rarr; Daftar Pengajuan</strong>, lalu tekan <strong>Kirim OTP WA</strong> pada transaksi berstatus <strong>MENUNGGU TERIMA</strong> untuk mengunduh PDF QR. Tunjukkan PDF QR tersebut kepada Kepala Gudang/Owner saat pengambilan.</p>' +
             '<div class="mt-3"><button type="button" class="btn btn-primary btn-sm" id="st-go-pengajuan">Buka Pengajuan</button></div>' +
           '</div>' +
@@ -410,6 +413,9 @@
       const isSelfPreview = Boolean(state.previewTrx && state.previewTrx.diajukan_oleh && state.previewTrx.diajukan_oleh === profile.user_id);
       container.innerHTML =
         '<div id="st-root">' +
+          (pltInfo
+            ? '<div class="alert-banner info" style="margin-bottom:12px;"><div><strong>Mode PLT Kepala Gudang Aktif</strong> (Cabang ' + UI.escapeHtml(pltInfo.cabang || "-") + ') s.d. <strong>' + UI.escapeHtml(UI.formatWitaDateTime(pltInfo.selesai_at)) + '</strong>. Anda dapat memindai serah-terima milik staf lain (aturan 2 pihak tetap berlaku).</div></div>'
+            : '') +
           (dr
             ? (dr.cancelled
                 ? '<div class="card" style="border-color:var(--rose-border);background:var(--rose-bg);margin-bottom:14px;">' +
@@ -476,7 +482,7 @@
                     UI.renderStatusBadge(state.previewTrx.status) +
                   '</div>' +
                   (isSelfPreview
-                    ? '<div class="alert-banner" style="background:var(--amber-bg,#fffbeb);border:1px solid var(--amber-border,#f59e0b);color:#92400e;margin-bottom:10px;">Anda adalah pengaju transaksi ini. Sesuai aturan 2 pihak, QR wajib dipindai oleh akun Kepala Gudang / Owner lain.</div>'
+                    ? '<div class="alert-banner" style="background:var(--amber-bg,#fffbeb);border:1px solid var(--amber-border,#f59e0b);color:#92400e;margin-bottom:10px;">Anda adalah pengaju transaksi ini. Sesuai aturan 2 pihak, QR wajib dipindai oleh akun Kepala Gudang / Owner / PLT lain.</div>'
                     : '') +
                   '<div class="table-wrap"><table class="data-table">' +
                     '<thead><tr><th>Barang</th><th>Diminta</th><th>Fisik Siap</th></tr></thead>' +

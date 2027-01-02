@@ -902,12 +902,16 @@
       ];
 
       const rc = state.readyCard;
-      const canScan = Boolean(window.GudangAuth && window.GudangAuth.hasRole(["kepala_gudang", "owner"]));
+      const canScan = Boolean(window.GudangAuth && (window.GudangAuth.isOpsManager ? window.GudangAuth.isOpsManager() : window.GudangAuth.hasRole(["kepala_gudang", "owner"])));
       const canOpname = Boolean(window.GudangAuth && window.GudangAuth.hasRole(["kepala_gudang", "owner"]));
+      const pltInfo = (window.GudangAuth && window.GudangAuth.getPltInfo) ? window.GudangAuth.getPltInfo() : null;
       const shortCount = countShortItems();
 
       container.innerHTML =
         '<div id="pk-root">' +
+          (pltInfo
+            ? '<div class="alert-banner info" style="margin-bottom:12px;"><div><strong>Mode PLT Kepala Gudang Aktif</strong> (Cabang ' + UI.escapeHtml(pltInfo.cabang || "-") + ') s.d. <strong>' + UI.escapeHtml(UI.formatWitaDateTime(pltInfo.selesai_at)) + '</strong>. Aktivitas packing tercatat atas akun Anda.' + ' Penyesuaian / opname cepat tetap khusus Kepala Gudang / Owner.' + '</div></div>'
+            : '') +
           (rc
             ? '<div class="card" style="border-color:var(--emerald-500);background:var(--emerald-50);margin-bottom:14px;">' +
                 '<div class="flex items-center justify-between flex-wrap gap-2">' +

@@ -14,8 +14,46 @@
     session: null,
     user: null,
     profile: null,
+    plt: null,
     lastError: null
   };
+  let clockOffsetMs = 0;
+
+  function refreshPltStatus() {
+    if (!state.profile || state.profile.role !== "staf" || state.profile.aktif !== true) {
+      state.plt = null;
+      return Promise.resolve(null);
+    }
+    const client = window.GudangSupa && window.GudangSupa.isConfigured()
+      ? window.GudangSupa.getClient()
+      : null;
+    if (!client) {
+      state.plt = null;
+      return Promise.resolve(null);
+    }
+    return client.rpc("rpc_status_plt_saya").then(function (res) {
+      if (res.error || !res.data) {
+        state.plt = null;
+        return null;
+      }
+      const row = Array.isArray(res.data) ? res.data[0] : res.data;
+      if (row && row.server_now) {
+        const sMs = new Date(row.server_now).getTime();
+        if (Number.isFinite(sMs)) clockOffsetMs = sMs - Date.now();
+      }
+      if (row && row.is_plt === true && row.delegasi) {
+        state.plt = Object.assign({ aktif: true }, row.delegasi);
+      } else if (row && row.aktif === true) {
+        state.plt = row;
+      } else {
+        state.plt = null;
+      }
+      return state.plt;
+    }, function () {
+      state.plt = null;
+      return null;
+    });
+  }
 
   const listeners = [];
   let subscriptionBound = false;
@@ -150,7 +188,7 @@
         state.profile = profRes.profile;
         state.lastError = null;
         state.initialized = true;
-        return state;
+        return refreshPltStatus().then(function () { return state; });
       });
     }).then(function () {
       if (!subscriptionBound) {
@@ -160,6 +198,8 @@
             state.session = null;
             state.user = null;
             state.profile = null;
+            state.plt = null;
+            clockOffsetMs = 0;
             notify();
           } else if (event === "TOKEN_REFRESHED" && nextSession) {
             state.session = nextSession;
@@ -217,8 +257,10 @@
         state.user = session.user;
         state.profile = profRes.profile;
         state.lastError = null;
-        notify();
-        return { ok: true, profile: profRes.profile, error: null };
+        return refreshPltStatus().then(function () {
+          notify();
+          return { ok: true, profile: profRes.profile, error: null };
+        });
       });
     }).catch(function (err) {
       return { ok: false, error: err && err.message ? err.message : "Terjadi kesalahan saat login." };
@@ -230,6 +272,8 @@
     state.session = null;
     state.user = null;
     state.profile = null;
+    state.plt = null;
+    clockOffsetMs = 0;
     state.lastError = null;
     if (!client) {
       notify();
@@ -270,6 +314,35 @@
     return hasRole(["kepala_gudang", "owner"]);
   }
 
+  function isPltActive() {
+    if (!state.profile || state.profile.role !== "staf" || state.profile.aktif !== true) return false;
+    const p = state.plt;
+    if (!p || (p.aktif !== true && p.status !== "AKTIF")) return false;
+    const now = Date.now() + clockOffsetMs;
+    const startMs = p.mulai_at ? new Date(p.mulai_at).getTime() : 0;
+    const endMs = p.selesai_at ? new Date(p.selesai_at).getTime() : 0;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return false;
+    return now >= startMs && now <= endMs;
+  }
+
+  function getPltInfo() {
+    return isPltActive() ? state.plt : null;
+  }
+
+  function isOpsManager() {
+    return isManager() || isPltActive();
+  }
+
+  function hasPltScope(scopeKey) {
+    if (isManager()) return true;
+    if (!isPltActive()) return false;
+    return Boolean(state.plt && state.plt[scopeKey] === true);
+  }
+
+  function canManageDelegasi() {
+    return hasRole(["kepala_gudang", "owner"]);
+  }
+
   function onChange(cb) {
     if (typeof cb === "function") listeners.push(cb);
   }
@@ -290,6 +363,17 @@
     hasRole: hasRole,
     isGuest: isGuest,
     isManager: isManager,
+    isPltActive: isPltActive,
+    getPltInfo: getPltInfo,
+    isOpsManager: isOpsManager,
+    hasPltScope: hasPltScope,
+    canManageDelegasi: canManageDelegasi,
+    refreshPltStatus: function () {
+      return refreshPltStatus().then(function (p) {
+        notify();
+        return p;
+      });
+    },
     getLastError: function () { return state.lastError; },
     onChange: onChange
   };

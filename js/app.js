@@ -1,4 +1,4 @@
-﻿/* Router, Shell Responsif & Registry View - Gudang Stok BLIMI */
+/* Router, Shell Responsif & Registry View - Gudang Stok BLIMI */
 (function () {
   "use strict";
 
@@ -32,6 +32,7 @@
       shortLabel: "Masuk",
       icon: "inbox",
       roles: ["kepala_gudang", "owner"],
+      allowPlt: false,
       public: false,
       mobileRoles: ["kepala_gudang", "owner"],
       stageHint: "Tahap 7"
@@ -62,6 +63,7 @@
       shortLabel: "Packing",
       icon: "package",
       roles: ["kepala_gudang", "owner"],
+      allowPlt: true,
       public: false,
       mobileRoles: ["kepala_gudang", "owner"],
       stageHint: "Tahap 8"
@@ -72,6 +74,7 @@
       shortLabel: "Scan QR",
       icon: "qr",
       roles: ["kepala_gudang", "owner"],
+      allowPlt: true,
       public: false,
       mobileRoles: ["kepala_gudang", "owner"],
       stageHint: "Tahap 8"
@@ -163,15 +166,27 @@
     window.location.hash = "#" + target;
   }
 
+  function isRouteAllowed(route) {
+    if (!route) return false;
+    const role = Auth.getRole();
+    if (route.roles.indexOf(role) !== -1) return true;
+    if (route.allowPlt && Auth.isPltActive && Auth.isPltActive()) return true;
+    return false;
+  }
+
   function getAllowedRoutesForRole(role) {
+    const pltActive = Boolean(role === "staf" && Auth.isPltActive && Auth.isPltActive());
     return ROUTES.filter(function (r) {
-      return r.roles.indexOf(role) !== -1;
+      return r.roles.indexOf(role) !== -1 || (pltActive && r.allowPlt === true);
     });
   }
 
   function getBottomNavRoutes(role) {
+    const pltActive = Boolean(role === "staf" && Auth.isPltActive && Auth.isPltActive());
     return ROUTES.filter(function (r) {
-      return r.roles.indexOf(role) !== -1 && r.mobileRoles.indexOf(role) !== -1;
+      const allowed = r.roles.indexOf(role) !== -1 || (pltActive && r.allowPlt === true);
+      const inMobile = r.mobileRoles.indexOf(role) !== -1 || (pltActive && r.allowPlt === true && (r.path === "/packing" || r.path === "/serah-terima"));
+      return allowed && inMobile;
     }).slice(0, 5);
   }
 
@@ -314,10 +329,11 @@
 
   function renderDashboardView(container, ctx) {
     const profile = ctx.profile;
-    const isMgr = Auth.isManager();
+    const isMgr = Auth.isOpsManager ? Auth.isOpsManager() : Auth.isManager();
+    const pltInfo = Auth.getPltInfo ? Auth.getPltInfo() : null;
 
     const tiles = [
-      isMgr ? { path: "/stok-masuk", icon: "inbox", title: "Input Stok Masuk", desc: "Catat barang datang & mutasi" } : null,
+      Auth.isManager() ? { path: "/stok-masuk", icon: "inbox", title: "Input Stok Masuk", desc: "Catat barang datang & mutasi" } : null,
       isMgr ? { path: "/katalog", icon: "layers", title: "Katalog Barang", desc: "Cari SKU, cek stok & tambah barang" } : null,
       { path: "/pengajuan", icon: "send", title: "Ajukan Barang Keluar", desc: "Buat permintaan stok & draft" },
       isMgr ? { path: "/packing", icon: "package", title: "Siapkan & Packing", desc: "Validasi qty fisik & siap serah" } : null,
@@ -333,6 +349,9 @@
             '<div style="font-size:12px;color:#d1fae5;font-weight:600;">Cabang ' + UI.escapeHtml(profile.cabang) + "</div>" +
             '<h2 style="margin:2px 0 4px;font-size:20px;">Halo, ' + UI.escapeHtml(profile.nama_lengkap) + "</h2>" +
             '<div style="font-size:12.5px;color:#ecfdf5;">Peran aktif: <strong>' + UI.escapeHtml(Auth.getRoleLabel(profile.role)) + "</strong></div>" +
+            (pltInfo
+              ? '<div style="font-size:12px;color:#fef3c7;margin-top:4px;">PLT Kepala Gudang (Cabang ' + UI.escapeHtml(pltInfo.cabang || profile.cabang) + ') s.d. <strong>' + UI.escapeHtml(UI.formatWitaDateTime(pltInfo.selesai_at)) + '</strong>' + (pltInfo.pemberi_nama ? ' &middot; dari ' + UI.escapeHtml(pltInfo.pemberi_nama) : '') + '</div>'
+              : "") +
           "</div>" +
           '<button type="button" class="btn btn-sm" id="btn-dash-refresh" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);">' +
             UI.icon("refresh") + "<span>Segarkan</span>" +
@@ -599,7 +618,7 @@
           '<div class="sidebar-footer">' +
             '<div class="user-pill" style="cursor:pointer;" title="Buka Profil Saya" data-route="/profil">' +
               '<div class="user-pill-name">' + UI.escapeHtml(profile.nama_lengkap) + "</div>" +
-              '<div class="user-pill-meta">' + UI.escapeHtml(Auth.getRoleLabel(profile.role)) + "</div>" +
+              '<div class="user-pill-meta">' + UI.escapeHtml(Auth.getRoleLabel(profile.role) + (Auth.isPltActive && Auth.isPltActive() ? " • PLT" : "")) + "</div>" +
             "</div>" +
             '<button type="button" class="nav-item" id="btn-logout-desktop" style="background:rgba(255,255,255,0.08);">' +
               UI.icon("logout") + "<span>Keluar</span>" +
@@ -627,7 +646,7 @@
                 '<div class="sidebar-brand" style="justify-content:space-between;">' +
                   '<div class="flex items-center gap-2">' +
                     '<img class="brand-mark" src="./assets/icon.svg" alt="Ikon">' +
-                    '<div><div class="brand-title">' + UI.escapeHtml(CFG.APP_SHORT_NAME || "StokBLIMI") + '</div><div class="brand-sub">' + UI.escapeHtml(profile.nama_lengkap) + "</div></div>" +
+                    '<div><div class="brand-title">' + UI.escapeHtml(CFG.APP_SHORT_NAME || "StokBLIMI") + '</div><div class="brand-sub">' + UI.escapeHtml(profile.nama_lengkap + (Auth.isPltActive && Auth.isPltActive() ? " (PLT)" : "")) + "</div></div>" +
                   "</div>" +
                   '<button type="button" class="nav-item" id="btn-close-drawer" style="width:auto;padding:6px;">' + UI.icon("close") + "</button>" +
                 "</div>" +
@@ -1087,7 +1106,7 @@
       return;
     }
 
-    if (!Auth.hasRole(route.roles)) {
+    if (!isRouteAllowed(route)) {
       const fallbackHome = Auth.getRole() === "guest" ? "/katalog" : "/dashboard";
       UI.toast("Akses ditolak untuk peran " + Auth.getRoleLabel(Auth.getRole()) + ".", "warning");
       navigate(fallbackHome);
