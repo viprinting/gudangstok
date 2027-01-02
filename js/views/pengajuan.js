@@ -112,6 +112,12 @@
       listLoading: false,
       listError: null,
       statusFilter: "SEMUA",
+      batchMap: {},
+      skipMap: {},
+      showSkipped: false,
+      autoBusy: {},
+      autoNotice: null,
+      listReqSeq: 0,
       otpMap: {},
       otpLoading: false,
       otpDrafts: {},
@@ -318,6 +324,79 @@
         });
     }
 
+    function isUnclaimedAutoRow(r) {
+      return Boolean(
+        r &&
+        r.sumber_transaksi === "PENGAJUAN" &&
+        r.status === "DIAJUKAN" &&
+        !r.diajukan_oleh &&
+        Object.prototype.hasOwnProperty.call(state.batchMap, r.id)
+      );
+    }
+
+    function notifyAuto(msg, kind) {
+      state.autoNotice = { kind: kind || "info", text: msg };
+      if (UI && typeof UI.showToast === "function") {
+        UI.showToast(msg, kind || "info");
+      }
+    }
+
+    function klaimAutoKasir(trxRow) {
+      if (!trxRow || state.autoBusy[trxRow.id]) return;
+      const ok = window.confirm(
+        "Ajukan antrean " + trxRow.nomor_bukti + " atas nama Anda?\n" +
+        "Setelah diajukan, barang akan disiapkan Kepala Gudang/Owner dan OTP WA serah-terima dikirim ke nomor WA Anda."
+      );
+      if (!ok) return;
+
+      state.autoBusy[trxRow.id] = "klaim";
+      state.autoNotice = null;
+      if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
+
+      Supa.getClient()
+        .rpc("rpc_klaim_pengajuan_autokasir", { p_transaksi_id: trxRow.id })
+        .then(function (res) {
+          delete state.autoBusy[trxRow.id];
+          if (res.error) {
+            notifyAuto("Gagal mengajukan " + trxRow.nomor_bukti + ": " + res.error.message, "error");
+            loadList();
+            return;
+          }
+          delete state.skipMap[trxRow.id];
+          notifyAuto("Antrean " + trxRow.nomor_bukti + " berhasil diajukan atas nama Anda.", "success");
+          loadList();
+        });
+    }
+
+    function toggleLewatiAutoKasir(trxRow, batalLewati) {
+      if (!trxRow || state.autoBusy[trxRow.id]) return;
+      state.autoBusy[trxRow.id] = "skip";
+      state.autoNotice = null;
+      if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
+
+      Supa.getClient()
+        .rpc("rpc_lewati_pengajuan_autokasir", {
+          p_transaksi_id: trxRow.id,
+          p_batal_lewati: Boolean(batalLewati)
+        })
+        .then(function (res) {
+          delete state.autoBusy[trxRow.id];
+          if (res.error) {
+            notifyAuto("Gagal memperbarui pilihan lewati: " + res.error.message, "error");
+            if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
+            return;
+          }
+          if (batalLewati) {
+            delete state.skipMap[trxRow.id];
+            notifyAuto("Antrean " + trxRow.nomor_bukti + " ditampilkan kembali.", "info");
+          } else {
+            state.skipMap[trxRow.id] = true;
+            notifyAuto("Antrean " + trxRow.nomor_bukti + " dilewati (tetap tersedia untuk staf lain).", "info");
+          }
+          if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
+        });
+    }
+
     function loadList() {
       stopOtpTicker();
       if (!Supa.isConfigured()) {
@@ -325,38 +404,94 @@
         if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
         return;
       }
+      state.listReqSeq = (state.listReqSeq || 0) + 1;
+      const mySeq = state.listReqSeq;
       state.listLoading = true;
       state.listError = null;
       if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
 
       let q = Supa.getClient()
         .from("transaksi_stok")
-        .select("id, nomor_bukti, jenis, cabang_asal, tujuan_cabang, status, catatan, diajukan_oleh, diajukan_at, created_at")
+        .select("id, nomor_bukti, jenis, sumber_transaksi, cabang_asal, tujuan_cabang, status, catatan, diajukan_oleh, diajukan_at, created_at")
         .eq("jenis", "KELUAR")
         .order("created_at", { ascending: false })
-        .limit(35);
+        .limit(50);
 
       if (!isMgr) {
-        q = q.eq("diajukan_oleh", profile.user_id);
+        q = q.or("diajukan_oleh.eq." + profile.user_id + ",and(sumber_transaksi.eq.PENGAJUAN,status.eq.DIAJUKAN,diajukan_oleh.is.null)");
       }
       if (state.statusFilter !== "SEMUA") {
         q = q.eq("status", state.statusFilter);
       }
 
-      q.then(function (res) {
+      function finishList(rows, batchMap, skipMap) {
+        if (mySeq !== state.listReqSeq) return;
         state.listLoading = false;
-        if (res.error) {
-          state.listError = res.error.message;
-          state.listRows = [];
-        } else {
-          state.listRows = res.data || [];
-        }
+        state.listRows = rows;
+        state.batchMap = batchMap;
+        state.skipMap = skipMap;
         const waitingIds = state.listRows.filter(function (r) {
           return r.status === "MENUNGGU_TERIMA";
         }).map(function (r) { return r.id; });
         state.otpLoading = waitingIds.length > 0;
         if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
         if (waitingIds.length > 0) loadOtpStatuses(waitingIds, false);
+      }
+
+      q.then(function (res) {
+        if (mySeq !== state.listReqSeq) return;
+        if (res.error) {
+          state.listLoading = false;
+          state.listError = res.error.message;
+          state.listRows = [];
+          state.batchMap = {};
+          state.skipMap = {};
+          if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
+          return;
+        }
+        const rows = res.data || [];
+        const nullIds = rows.filter(function (r) {
+          return r.sumber_transaksi === "PENGAJUAN" && r.status === "DIAJUKAN" && !r.diajukan_oleh;
+        }).map(function (r) { return r.id; });
+
+        if (nullIds.length === 0) {
+          finishList(rows, {}, {});
+          return;
+        }
+
+        const pBatch = Supa.getClient()
+          .from("kasir_gudang_batch")
+          .select("transaksi_stok_id, jumlah_trx_kasir")
+          .in("transaksi_stok_id", nullIds);
+
+        const pSkip = profile.role === "staf"
+          ? Supa.getClient()
+              .from("kasir_gudang_batch_skip")
+              .select("transaksi_stok_id")
+              .eq("user_id", profile.user_id)
+              .in("transaksi_stok_id", nullIds)
+          : Promise.resolve({ data: [], error: null });
+
+        Promise.all([pBatch, pSkip]).then(function (pair) {
+          if (mySeq !== state.listReqSeq) return;
+          const bRes = pair[0];
+          const sRes = pair[1];
+          const batchMap = {};
+          const skipMap = {};
+          if (!bRes.error && Array.isArray(bRes.data)) {
+            bRes.data.forEach(function (b) {
+              batchMap[b.transaksi_stok_id] = Number(b.jumlah_trx_kasir || 0);
+            });
+          } else if (bRes.error) {
+            state.autoNotice = { kind: "error", text: "Gagal membaca status antrean kasir: " + bRes.error.message };
+          }
+          if (!sRes.error && Array.isArray(sRes.data)) {
+            sRes.data.forEach(function (s) {
+              skipMap[s.transaksi_stok_id] = true;
+            });
+          }
+          finishList(rows, batchMap, skipMap);
+        });
       });
     }
 
@@ -782,6 +917,7 @@
             '<div class="text-sm" style="margin-bottom:10px;">' +
               "<strong>Rute:</strong> " + UI.escapeHtml(trxRow.cabang_asal) + " -&gt; " + UI.escapeHtml(trxRow.tujuan_cabang) + "<br>" +
               "<strong>Status:</strong> " + UI.renderStatusBadge(trxRow.status) + "<br>" +
+              (isUnclaimedAutoRow(trxRow) ? "<strong>Pengaju:</strong> Belum diajukan staf (Antrean Kasir)<br>" : "") +
               "<strong>Waktu:</strong> " + UI.escapeHtml(UI.formatWitaDateTime(trxRow.diajukan_at || trxRow.created_at)) + "<br>" +
               (trxRow.catatan ? "<strong>Catatan:</strong> " + UI.escapeHtml(trxRow.catatan) : "") +
             "</div>" +
@@ -1182,16 +1318,38 @@
 
     function renderDaftarTab(mount) {
       const filters = ["SEMUA", "DIAJUKAN", "MENUNGGU_TERIMA", "SELESAI", "DIBATALKAN"];
+      const isStaf = profile.role === "staf";
+      const skippedCount = isStaf ? state.listRows.filter(function (r) {
+        return isUnclaimedAutoRow(r) && Boolean(state.skipMap[r.id]);
+      }).length : 0;
+      const visibleRows = state.listRows.filter(function (r) {
+        if (isStaf && !state.showSkipped && isUnclaimedAutoRow(r) && state.skipMap[r.id]) {
+          return false;
+        }
+        return true;
+      });
+      const noticeHtml = state.autoNotice
+        ? '<div class="text-sm" style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius-sm);border:1px solid ' +
+            (state.autoNotice.kind === "error" ? "#fecaca;background:#fef2f2;color:#991b1b;" : state.autoNotice.kind === "success" ? "#a7f3d0;background:#ecfdf5;color:#065f46;" : "#bae6fd;background:#f0f9ff;color:#075985;") +
+            '">' + UI.escapeHtml(state.autoNotice.text) + "</div>"
+        : "";
+
       mount.innerHTML =
         '<div class="card">' +
           '<div class="card-header">' +
-            '<div><h3 class="card-title">Daftar Pengajuan Barang Keluar</h3><p class="card-sub">' + (isMgr ? "Menampilkan seluruh pengajuan cabang" : "Menampilkan pengajuan milik Anda") + "</p></div>" +
+            '<div><h3 class="card-title">Daftar Pengajuan Barang Keluar</h3><p class="card-sub">' + (isMgr ? "Menampilkan seluruh pengajuan cabang" : "Menampilkan pengajuan Anda &amp; antrean kasir cabang " + UI.escapeHtml(defaultCabang)) + "</p></div>" +
             '<button type="button" class="btn btn-outline btn-sm" id="pj-list-refresh">' + UI.icon("refresh") + "<span>Muat Ulang</span></button>" +
           "</div>" +
-          '<div class="flex flex-wrap gap-2" style="margin-bottom:12px;">' +
+          noticeHtml +
+          '<div class="flex flex-wrap gap-2 items-center" style="margin-bottom:12px;">' +
             filters.map(function (st) {
               return '<button type="button" class="btn btn-sm ' + (state.statusFilter === st ? "btn-primary" : "btn-outline") + '" data-pj-filter="' + st + '">' + UI.escapeHtml(st === "SEMUA" ? "Semua" : st.replace(/_/g, " ")) + "</button>";
             }).join("") +
+            (isStaf && skippedCount > 0
+              ? '<button type="button" class="btn btn-sm ' + (state.showSkipped ? "btn-soft" : "btn-outline") + '" id="pj-toggle-skipped">' +
+                  (state.showSkipped ? "Sembunyikan Dilewati (" + skippedCount + ")" : "Tampilkan Dilewati (" + skippedCount + ")") +
+                "</button>"
+              : "") +
           "</div>" +
           (state.listError
             ? UI.renderErrorCard("Gagal memuat pengajuan", state.listError)
@@ -1199,47 +1357,104 @@
               ? UI.renderLoading("Memuat daftar pengajuan...")
               : state.listRows.length === 0
                 ? UI.renderEmpty("Belum ada pengajuan", "Pengajuan baru yang dikirim akan tampil di daftar ini.")
-                : '<div style="display:flex;flex-direction:column;gap:10px;">' +
-                    state.listRows.map(function (r, idx) {
-                      const canDraft = ["DIAJUKAN", "SIAP_DIAMBIL", "MENUNGGU_TERIMA"].indexOf(r.status) !== -1;
-                      const canPack = isMgr && r.status === "DIAJUKAN";
-                      const canScan = isMgr && r.status === "MENUNGGU_TERIMA" && r.diajukan_oleh !== profile.user_id;
-                      return (
-                        '<div style="border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:12px;background:#ffffff;">' +
-                          '<div class="flex items-center justify-between flex-wrap gap-2">' +
-                            "<div>" +
-                              '<div class="mono" style="font-weight:800;font-size:13.5px;color:var(--emerald-900);">' + UI.escapeHtml(r.nomor_bukti) + "</div>" +
-                              '<div class="text-sm" style="color:var(--slate-600);">' + UI.escapeHtml(r.cabang_asal) + " -&gt; <strong>" + UI.escapeHtml(r.tujuan_cabang) + "</strong> | " + UI.escapeHtml(UI.formatWitaDateTime(r.diajukan_at || r.created_at)) + "</div>" +
-                              (r.catatan ? '<div class="text-sm" style="color:var(--slate-700);margin-top:2px;">Catatan: ' + UI.escapeHtml(r.catatan) + "</div>" : "") +
+                : visibleRows.length === 0
+                  ? UI.renderEmpty("Semua antrean sedang dilewati", "Klik Tampilkan Dilewati untuk melihat atau mengajukan kembali antrean kasir.")
+                  : '<div style="display:flex;flex-direction:column;gap:10px;">' +
+                      visibleRows.map(function (r) {
+                        const isUnclaimedAuto = isUnclaimedAutoRow(r);
+                        const isSkipped = Boolean(isUnclaimedAuto && state.skipMap[r.id]);
+                        const busyMode = state.autoBusy[r.id] || "";
+                        const jmlTrxAuto = isUnclaimedAuto ? Number(state.batchMap[r.id] || 0) : 0;
+                        const canDraft = !isUnclaimedAuto && ["DIAJUKAN", "SIAP_DIAMBIL", "MENUNGGU_TERIMA"].indexOf(r.status) !== -1;
+                        const canPack = isMgr && r.status === "DIAJUKAN" && !isUnclaimedAuto;
+                        const canScan = isMgr && r.status === "MENUNGGU_TERIMA" && r.diajukan_oleh && r.diajukan_oleh !== profile.user_id;
+                        const cardStyle = isUnclaimedAuto
+                          ? "border:1px solid #f59e0b;border-radius:var(--radius-sm);padding:12px;background:#fffbeb;"
+                          : "border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:12px;background:#ffffff;";
+                        return (
+                          '<div style="' + cardStyle + '">' +
+                            '<div class="flex items-center justify-between flex-wrap gap-2">' +
+                              "<div>" +
+                                '<div class="mono" style="font-weight:800;font-size:13.5px;color:var(--emerald-900);">' + UI.escapeHtml(r.nomor_bukti) + "</div>" +
+                                '<div class="text-sm" style="color:var(--slate-600);">' + UI.escapeHtml(r.cabang_asal) + " -&gt; <strong>" + UI.escapeHtml(r.tujuan_cabang) + "</strong> | " + UI.escapeHtml(UI.formatWitaDateTime(r.diajukan_at || r.created_at)) + "</div>" +
+                                (r.catatan ? '<div class="text-sm" style="color:var(--slate-700);margin-top:2px;">Catatan: ' + UI.escapeHtml(r.catatan) + "</div>" : "") +
+                              "</div>" +
+                              '<div class="flex flex-wrap gap-2 items-center">' +
+                                (isUnclaimedAuto
+                                  ? '<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;">Belum Diajukan Staf' + (jmlTrxAuto > 0 ? " (" + jmlTrxAuto + " trx)" : "") + "</span>"
+                                  : "") +
+                                (isSkipped
+                                  ? '<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#e2e8f0;color:#334155;">Dilewati Anda</span>'
+                                  : "") +
+                                UI.renderStatusBadge(r.status) +
+                              "</div>" +
                             "</div>" +
-                            UI.renderStatusBadge(r.status) +
-                          "</div>" +
-                          '<div data-pj-otp-wrap="' + UI.escapeHtml(r.id) + '">' + buildOtpPanelHtml(r) + "</div>" +
-                          '<div class="flex flex-wrap gap-2 mt-3">' +
-                            '<button type="button" class="btn btn-outline btn-sm" data-pj-detail="' + idx + '">Rincian Barang</button>' +
-                            (canDraft
-                              ? '<button type="button" class="btn btn-soft btn-sm" data-pj-draft-pdf="' + UI.escapeHtml(r.id) + '">Draft PDF</button>' +
-                                '<button type="button" class="btn btn-outline btn-sm" data-pj-draft-txt="' + UI.escapeHtml(r.id) + '">Draft Teks</button>'
+                            (isUnclaimedAuto
+                              ? '<div class="text-sm" style="margin-top:6px;color:#92400e;">' +
+                                  (isStaf
+                                    ? "Pilih <strong>Ajukan</strong> agar diproses gudang dan OTP WA serah-terima masuk ke akun Anda, atau <strong>Tidak Mengajukan</strong> untuk melewati (tetap terbuka bagi staf lain)."
+                                    : "Menunggu staf cabang memilih <strong>Ajukan</strong> sebelum barang dapat disiapkan/packing.") +
+                                "</div>"
                               : "") +
-                            (canPack ? '<button type="button" class="btn btn-primary btn-sm" data-pj-go-pack="1">Proses Packing</button>' : "") +
-                            (canScan ? '<button type="button" class="btn btn-primary btn-sm" data-pj-go-scan="1">Scan Terima</button>' : "") +
-                          "</div>" +
-                        "</div>"
-                      );
-                    }).join("") +
-                  "</div>") +
+                            '<div data-pj-otp-wrap="' + UI.escapeHtml(r.id) + '">' + buildOtpPanelHtml(r) + "</div>" +
+                            '<div class="flex flex-wrap gap-2 mt-3">' +
+                              '<button type="button" class="btn btn-outline btn-sm" data-pj-detail="' + UI.escapeHtml(r.id) + '">Rincian Barang</button>' +
+                              (isUnclaimedAuto && isStaf
+                                ? '<button type="button" class="btn btn-primary btn-sm" data-pj-claim="' + UI.escapeHtml(r.id) + '"' + (busyMode ? " disabled" : "") + ">" + (busyMode === "klaim" ? "Mengajukan..." : "Ajukan") + "</button>" +
+                                  (isSkipped
+                                    ? '<button type="button" class="btn btn-outline btn-sm" data-pj-unskip="' + UI.escapeHtml(r.id) + '"' + (busyMode ? " disabled" : "") + ">" + (busyMode === "skip" ? "Memproses..." : "Batal Lewati") + "</button>"
+                                    : '<button type="button" class="btn btn-outline btn-sm" data-pj-skip="' + UI.escapeHtml(r.id) + '"' + (busyMode ? " disabled" : "") + ">" + (busyMode === "skip" ? "Memproses..." : "Tidak Mengajukan") + "</button>")
+                                : "") +
+                              (canDraft
+                                ? '<button type="button" class="btn btn-soft btn-sm" data-pj-draft-pdf="' + UI.escapeHtml(r.id) + '">Draft PDF</button>' +
+                                  '<button type="button" class="btn btn-outline btn-sm" data-pj-draft-txt="' + UI.escapeHtml(r.id) + '">Draft Teks</button>'
+                                : "") +
+                              (canPack ? '<button type="button" class="btn btn-primary btn-sm" data-pj-go-pack="1">Proses Packing</button>' : "") +
+                              (canScan ? '<button type="button" class="btn btn-primary btn-sm" data-pj-go-scan="1">Scan Terima</button>' : "") +
+                            "</div>" +
+                          "</div>"
+                        );
+                      }).join("") +
+                    "</div>") +
         "</div>";
 
       document.getElementById("pj-list-refresh").addEventListener("click", loadList);
+      const toggleSkipBtn = document.getElementById("pj-toggle-skipped");
+      if (toggleSkipBtn) {
+        toggleSkipBtn.addEventListener("click", function () {
+          state.showSkipped = !state.showSkipped;
+          renderTabBody();
+        });
+      }
       mount.querySelectorAll("[data-pj-filter]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           state.statusFilter = btn.getAttribute("data-pj-filter");
+          state.autoNotice = null;
           loadList();
         });
       });
       mount.querySelectorAll("[data-pj-detail]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          openDetailModal(state.listRows[Number(btn.getAttribute("data-pj-detail"))]);
+          const row = findListRowById(btn.getAttribute("data-pj-detail"));
+          if (row) openDetailModal(row);
+        });
+      });
+      mount.querySelectorAll("[data-pj-claim]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const row = findListRowById(btn.getAttribute("data-pj-claim"));
+          if (row) klaimAutoKasir(row);
+        });
+      });
+      mount.querySelectorAll("[data-pj-skip]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const row = findListRowById(btn.getAttribute("data-pj-skip"));
+          if (row) toggleLewatiAutoKasir(row, false);
+        });
+      });
+      mount.querySelectorAll("[data-pj-unskip]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const row = findListRowById(btn.getAttribute("data-pj-unskip"));
+          if (row) toggleLewatiAutoKasir(row, true);
         });
       });
       mount.querySelectorAll("[data-pj-draft-pdf]").forEach(function (btn) {
@@ -1258,7 +1473,7 @@
       mount.querySelectorAll("[data-pj-go-scan]").forEach(function (btn) {
         btn.addEventListener("click", function () { ctx.navigate("/serah-terima"); });
       });
-      state.listRows.forEach(function (r) {
+      visibleRows.forEach(function (r) {
         if (r.status === "MENUNGGU_TERIMA") {
           const wrap = mount.querySelector('[data-pj-otp-wrap="' + r.id + '"]');
           if (wrap) bindOtpPanelEvents(wrap, r);
