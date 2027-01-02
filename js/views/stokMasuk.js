@@ -11,7 +11,9 @@
     items: [],
     totalCount: 0,
     loaded: false,
-    error: null
+    error: null,
+    mutasiMap: {},
+    mutasiError: null
   };
 
   let draftOwnerId = null;
@@ -122,6 +124,45 @@
     return true;
   }
 
+  function applyMutasiRows(rows) {
+    const map = {};
+    if (Array.isArray(rows)) {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (!r || r.barang_id == null) continue;
+        const m = Number(r.total_masuk);
+        const k = Number(r.total_keluar);
+        map[String(r.barang_id)] = {
+          total_masuk: Number.isFinite(m) ? m : 0,
+          total_keluar: Number.isFinite(k) ? k : 0
+        };
+      }
+    }
+    sharedCatalog.mutasiMap = map;
+    sharedCatalog.mutasiError = null;
+  }
+
+  function fetchMutasiSummary(client) {
+    if (!client || typeof client.rpc !== "function") {
+      return Promise.resolve({ ok: false });
+    }
+    return client
+      .rpc("rpc_katalog_ringkasan_mutasi")
+      .then(function (res) {
+        if (res && res.error) {
+          sharedCatalog.mutasiError = res.error.message || "Gagal memuat ringkasan mutasi.";
+          console.warn("[Katalog] rpc_katalog_ringkasan_mutasi:", sharedCatalog.mutasiError);
+          return { ok: false };
+        }
+        applyMutasiRows(res ? res.data : []);
+        return { ok: true };
+      }, function (err) {
+        sharedCatalog.mutasiError = (err && err.message) ? err.message : "Gagal memuat ringkasan mutasi.";
+        console.warn("[Katalog] rpc_katalog_ringkasan_mutasi:", sharedCatalog.mutasiError);
+        return { ok: false };
+      });
+  }
+
   function fetchSharedCatalog(forceToast, onDone) {
     if (!Supa.isConfigured()) {
       sharedCatalog.error = "SUPABASE_ANON_KEY belum diisi pada js/config.js.";
@@ -130,12 +171,16 @@
       return Promise.resolve();
     }
     const client = Supa.getClient();
-    return client
+    const pMaster = client
       .from("master_barang")
       .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini, media_folder_id, media_folder_url, media_folder_name", { count: "exact" })
       .order("nama_barang", { ascending: true })
-      .limit(500)
-      .then(function (res) {
+      .limit(500);
+    const pMutasi = fetchMutasiSummary(client);
+
+    return Promise.all([pMaster, pMutasi])
+      .then(function (pair) {
+        const res = pair[0];
         if (res.error) {
           sharedCatalog.error = res.error.message;
         } else {
@@ -1276,20 +1321,42 @@
         return;
       }
 
+      const mutasiMap = sharedCatalog.mutasiMap || {};
+      const mutasiNoteHtml = sharedCatalog.mutasiError
+        ? '<div class="text-sm" style="margin-bottom:8px;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid #fcd34d;background:#fffbeb;color:#92400e;">Kolom Total Masuk/Keluar belum aktif: ' + UI.escapeHtml(sharedCatalog.mutasiError) + " (jalankan sql/10_katalog_total_masuk_keluar.sql di Supabase).</div>"
+        : "";
+
       wrap.innerHTML =
+        mutasiNoteHtml +
         '<div class="table-wrap"><table class="data-table">' +
-          "<thead><tr><th>SKU / Barcode</th><th>Nama Barang</th><th>Stok</th><th>Min</th><th>Satuan</th><th>Media</th>" + (mediaIsMgr ? "<th>Aksi</th>" : "") + "</tr></thead>" +
+          '<thead><tr>' +
+            '<th>SKU / Barcode</th>' +
+            '<th>Nama Barang</th>' +
+            '<th style="text-align:right;white-space:nowrap;">Stok</th>' +
+            '<th style="text-align:right;line-height:1.15;" title="Akumulasi stok masuk neto per transaksi dari log_mutasi_stok (rollback gagal PDF dinetralkan)">Total<br>Masuk</th>' +
+            '<th style="text-align:right;line-height:1.15;" title="Akumulasi stok keluar neto per transaksi dari log_mutasi_stok (rollback gagal PDF dinetralkan)">Total<br>Keluar</th>' +
+            '<th style="text-align:right;">Min</th>' +
+            '<th>Satuan</th>' +
+            '<th>Media</th>' +
+            (mediaIsMgr ? "<th>Aksi</th>" : "") +
+          "</tr></thead>" +
           "<tbody>" +
             filtered.map(function (it) {
               const isLow = it.stok_saat_ini <= it.stok_minimum;
+              const mut = mutasiMap[String(it.id)] || { total_masuk: 0, total_keluar: 0 };
+              const totMasuk = Number(mut.total_masuk || 0);
+              const totKeluar = Number(mut.total_keluar || 0);
               return (
                 "<tr>" +
-                  '<td class="mono"><strong>' + UI.escapeHtml(it.sku) + "</strong>" + (it.barcode_sku ? '<div class="text-sm" style="color:var(--slate-500);">' + UI.escapeHtml(it.barcode_sku) + "</div>" : "") + "</td>" +
-                  "<td>" + UI.escapeHtml(it.nama_barang) + "</td>" +
-                  '<td><span class="badge ' + (isLow ? "badge-rose" : "badge-emerald") + '">' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + "</span></td>" +
-                  "<td>" + UI.escapeHtml(UI.formatNumber(it.stok_minimum)) + "</td>" +
-                  "<td>" + UI.escapeHtml(it.satuan) + "</td>" + "<td>" + renderMediaCellHtml(it) + "</td>" +
-                  (mediaIsMgr ? '<td><button type="button" class="btn btn-soft btn-sm" data-cat-pick="' + UI.escapeHtml(it.id) + '">+ Mutasi</button></td>' : '') +
+                  '<td class="mono" data-label="SKU / Barcode"><strong>' + UI.escapeHtml(it.sku) + "</strong>" + (it.barcode_sku ? '<div class="text-sm" style="color:var(--slate-500);">' + UI.escapeHtml(it.barcode_sku) + "</div>" : "") + "</td>" +
+                  '<td data-label="Nama Barang">' + UI.escapeHtml(it.nama_barang) + "</td>" +
+                  '<td data-label="Stok" style="text-align:right;white-space:nowrap;"><span class="badge ' + (isLow ? "badge-rose" : "badge-emerald") + '">' + UI.escapeHtml(UI.formatNumber(it.stok_saat_ini)) + "</span></td>" +
+                  '<td data-label="Total Masuk" style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600;color:' + (totMasuk > 0 ? "#047857" : "var(--slate-500)") + ';">' + UI.escapeHtml(UI.formatNumber(totMasuk)) + "</td>" +
+                  '<td data-label="Total Keluar" style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600;color:' + (totKeluar > 0 ? "#b45309" : "var(--slate-500)") + ';">' + UI.escapeHtml(UI.formatNumber(totKeluar)) + "</td>" +
+                  '<td data-label="Min" style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">' + UI.escapeHtml(UI.formatNumber(it.stok_minimum)) + "</td>" +
+                  '<td data-label="Satuan" style="white-space:nowrap;">' + UI.escapeHtml(it.satuan) + "</td>" +
+                  '<td data-label="Media">' + renderMediaCellHtml(it) + "</td>" +
+                  (mediaIsMgr ? '<td data-label="Aksi" style="white-space:nowrap;"><button type="button" class="btn btn-soft btn-sm" style="white-space:nowrap;" data-cat-pick="' + UI.escapeHtml(it.id) + '">+ Mutasi</button></td>' : "") +
                 "</tr>"
               );
             }).join("") +
@@ -1342,6 +1409,7 @@
               "<span>Hanya stok menipis</span>" +
             "</label>" +
           "</div>" +
+          '<div class="form-hint" style="margin-bottom:10px;">Total Masuk &amp; Total Keluar dihitung neto per transaksi dari <span class="mono">log_mutasi_stok</span> (rollback gagal PDF dinetralkan; stok awal hasil impor belum tercatat sebagai mutasi).</div>' +
           '<div id="cat-table-wrap"></div>' +
         "</div>" +
       "</div>";
@@ -1366,6 +1434,22 @@
 
     let rtChannel = null;
     let rtRenderTimer = null;
+    let rtMutasiTimer = null;
+
+    function scheduleMutasiSummaryRefresh() {
+      if (rtMutasiTimer) clearTimeout(rtMutasiTimer);
+      rtMutasiTimer = setTimeout(function () {
+        rtMutasiTimer = null;
+        if (!isActiveKatalogMount() || !Supa.isConfigured()) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+        const client = Supa.getClient();
+        if (!client) return;
+        fetchMutasiSummary(client).then(function () {
+          if (!isActiveKatalogMount()) return;
+          scheduleKatalogRender();
+        });
+      }, 450);
+    }
     let rtPollTimer = null;
     let rtSyncBusy = false;
     let rtHasSubscribedOnce = false;
@@ -1474,33 +1558,36 @@
       if (!client) return;
 
       rtSyncBusy = true;
-      client
+      const pMaster = client
         .from("master_barang")
         .select("id, sku, barcode_sku, nama_barang, satuan, stok_minimum, stok_saat_ini, media_folder_id, media_folder_url, media_folder_name", { count: "exact" })
         .order("nama_barang", { ascending: true })
-        .range(0, 999)
-        .then(function (res) {
-          rtSyncBusy = false;
-          if (!isActiveKatalogMount()) {
-            cleanupRealtime();
-            return;
-          }
-          if (!res || res.error || !Array.isArray(res.data)) return;
-          const oldById = {};
-          for (let i = 0; i < sharedCatalog.items.length; i++) {
-            oldById[String(sharedCatalog.items[i].id)] = sharedCatalog.items[i];
-          }
-          sharedCatalog.items = res.data.map(function (r) {
-            return mapRealtimeRow(r, oldById[String(r.id)]);
-          });
-          sharedCatalog.totalCount = typeof res.count === "number" ? res.count : sharedCatalog.items.length;
-          sharedCatalog.error = null;
-          sharedCatalog.loaded = true;
-          rtLastUpdatedLabel = formatWitaNowTime();
-          scheduleKatalogRender();
-        }, function () {
-          rtSyncBusy = false;
+        .range(0, 999);
+      const pMutasi = fetchMutasiSummary(client);
+
+      Promise.all([pMaster, pMutasi]).then(function (pair) {
+        rtSyncBusy = false;
+        const res = pair[0];
+        if (!isActiveKatalogMount()) {
+          cleanupRealtime();
+          return;
+        }
+        if (!res || res.error || !Array.isArray(res.data)) return;
+        const oldById = {};
+        for (let i = 0; i < sharedCatalog.items.length; i++) {
+          oldById[String(sharedCatalog.items[i].id)] = sharedCatalog.items[i];
+        }
+        sharedCatalog.items = res.data.map(function (r) {
+          return mapRealtimeRow(r, oldById[String(r.id)]);
         });
+        sharedCatalog.totalCount = typeof res.count === "number" ? res.count : sharedCatalog.items.length;
+        sharedCatalog.error = null;
+        sharedCatalog.loaded = true;
+        rtLastUpdatedLabel = formatWitaNowTime();
+        scheduleKatalogRender();
+      }, function () {
+        rtSyncBusy = false;
+      });
     }
 
     function stopFallbackPolling() {
@@ -1545,6 +1632,7 @@
           }
           rtLastUpdatedLabel = formatWitaNowTime();
           scheduleKatalogRender();
+          scheduleMutasiSummaryRefresh();
         }
         return;
       }
@@ -1583,6 +1671,7 @@
 
       rtLastUpdatedLabel = formatWitaNowTime();
       scheduleKatalogRender();
+      scheduleMutasiSummaryRefresh();
     }
 
     function onVisibilityChange() {
@@ -1625,6 +1714,10 @@
       if (rtRenderTimer) {
         clearTimeout(rtRenderTimer);
         rtRenderTimer = null;
+      }
+      if (rtMutasiTimer) {
+        clearTimeout(rtMutasiTimer);
+        rtMutasiTimer = null;
       }
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("online", onWindowOnline);
