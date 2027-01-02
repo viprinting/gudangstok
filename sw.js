@@ -1,5 +1,5 @@
 /* Service Worker Gudang Stok BLIMI - Anti-Cache Mutasi & Verifikasi */
-const CACHE_NAME = "gudang-stok-pwa-v29";
+const CACHE_NAME = "gudang-stok-pwa-v30";
 
 const SHELL_ASSETS = [
   "./",
