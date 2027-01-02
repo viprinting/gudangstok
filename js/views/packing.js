@@ -991,7 +991,7 @@
                       '<div style="font-size:13px;font-weight:700;color:var(--emerald-900);">' + state.detailItems.length + ' jenis barang dicek<span id="pk-shortage-summary" class="text-sm" style="color:var(--rose-text);font-weight:700;display:' + (shortCount > 0 ? 'inline' : 'none') + ';"> | ' + shortCount + ' stok kurang</span></div>' +
                       '<button type="button" class="btn btn-primary" id="pk-btn-ready"' + (state.submitting || state.selectedTrx.diajukan_oleh === null ? ' disabled' : '') + '>' +
                         (state.selectedTrx.diajukan_oleh === null
-                          ? '<span>Menunggu Pengajuan Staf</span>'
+                          ? '<span>Menunggu Pengajuan Staf/Kepala Gudang</span>'
                           : (state.submitting
                               ? '<span class="spinner spinner-sm"></span><span>Menyimpan...</span>'
                               : UI.icon("check") + '<span>' + (state.selectedTrx.status === "DIAJUKAN" ? "Tandai Siap Diambil" : "Simpan Revisi Qty Fisik") + '</span>')) +

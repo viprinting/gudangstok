@@ -324,12 +324,39 @@
         });
     }
 
+    function isClaimRole() {
+      return profile.role === "staf" || profile.role === "kepala_gudang";
+    }
+
+    function getActivePlt() {
+      return (Auth && typeof Auth.getPltInfo === "function") ? Auth.getPltInfo() : null;
+    }
+
+    function canOperateRow(r) {
+      if (isMgr) return true;
+      const p = getActivePlt();
+      if (!p || !r) return false;
+      if (!p.cabang) return true;
+      return String(p.cabang).trim().toLowerCase() === String(r.cabang_asal || "").trim().toLowerCase();
+    }
+
     function isUnclaimedAutoRow(r) {
       return Boolean(
         r &&
         r.sumber_transaksi === "PENGAJUAN" &&
         r.status === "DIAJUKAN" &&
         !r.diajukan_oleh &&
+        Object.prototype.hasOwnProperty.call(state.batchMap, r.id)
+      );
+    }
+
+    function isClaimedAutoMine(r) {
+      return Boolean(
+        r &&
+        r.sumber_transaksi === "PENGAJUAN" &&
+        r.status === "DIAJUKAN" &&
+        r.diajukan_oleh &&
+        r.diajukan_oleh === profile.user_id &&
         Object.prototype.hasOwnProperty.call(state.batchMap, r.id)
       );
     }
@@ -345,7 +372,8 @@
       if (!trxRow || state.autoBusy[trxRow.id]) return;
       const ok = window.confirm(
         "Ajukan antrean " + trxRow.nomor_bukti + " atas nama Anda?\n" +
-        "Setelah diajukan, barang akan disiapkan Kepala Gudang/Owner dan OTP WA serah-terima dikirim ke nomor WA Anda."
+        "Selama diajukan atas nama Anda, Staf/Kepala Gudang lain tidak dapat mengajukan antrean ini sampai Anda memilih Tidak Mengajukan.\n" +
+        "Barang akan disiapkan pihak lain (Owner/Kepala Gudang/PLT aktif) dan OTP WA serah-terima dikirim ke nomor WA Anda."
       );
       if (!ok) return;
 
@@ -370,6 +398,15 @@
 
     function toggleLewatiAutoKasir(trxRow, batalLewati) {
       if (!trxRow || state.autoBusy[trxRow.id]) return;
+      const isReleaseClaim = !batalLewati && isClaimedAutoMine(trxRow);
+      if (isReleaseClaim) {
+        const ok = window.confirm(
+          "Pilih Tidak Mengajukan untuk antrean " + trxRow.nomor_bukti + "?\n" +
+          "Pengajuan Anda akan dilepas dan antrean kembali terbuka bagi Staf/Kepala Gudang lain. Anda tetap dapat mengajukannya kembali selama belum diajukan user lain."
+        );
+        if (!ok) return;
+      }
+
       state.autoBusy[trxRow.id] = "skip";
       state.autoNotice = null;
       if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
@@ -382,17 +419,24 @@
         .then(function (res) {
           delete state.autoBusy[trxRow.id];
           if (res.error) {
-            notifyAuto("Gagal memperbarui pilihan lewati: " + res.error.message, "error");
-            if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
+            notifyAuto("Gagal memperbarui pilihan: " + res.error.message, "error");
+            loadList();
             return;
           }
+          const payload = res.data || {};
           if (batalLewati) {
             delete state.skipMap[trxRow.id];
             notifyAuto("Antrean " + trxRow.nomor_bukti + " ditampilkan kembali.", "info");
-          } else {
-            state.skipMap[trxRow.id] = true;
-            notifyAuto("Antrean " + trxRow.nomor_bukti + " dilewati (tetap tersedia untuk staf lain).", "info");
+            if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
+            return;
           }
+          state.skipMap[trxRow.id] = true;
+          if (payload.dilepas_klaim === true || isReleaseClaim) {
+            notifyAuto("Pengajuan " + trxRow.nomor_bukti + " dilepas & ditandai Tidak Mengajukan. Antrean kembali terbuka untuk Staf/Kepala Gudang lain (Anda tetap dapat mengajukannya kembali selama belum diambil).", "info");
+            loadList();
+            return;
+          }
+          notifyAuto("Antrean " + trxRow.nomor_bukti + " dilewati. Tetap terbuka untuk Staf/Kepala Gudang lain, dan Anda tetap dapat mengajukannya kembali.", "info");
           if (document.getElementById("pj-root") && state.activeTab === "daftar") renderTabBody();
         });
     }
@@ -417,7 +461,7 @@
         .order("created_at", { ascending: false })
         .limit(50);
 
-      if (!isMgr) {
+      if (!isMgr && !getActivePlt()) {
         q = q.or("diajukan_oleh.eq." + profile.user_id + ",and(sumber_transaksi.eq.PENGAJUAN,status.eq.DIAJUKAN,diajukan_oleh.is.null)");
       }
       if (state.statusFilter !== "SEMUA") {
@@ -453,8 +497,11 @@
         const nullIds = rows.filter(function (r) {
           return r.sumber_transaksi === "PENGAJUAN" && r.status === "DIAJUKAN" && !r.diajukan_oleh;
         }).map(function (r) { return r.id; });
+        const autoCheckIds = rows.filter(function (r) {
+          return r.sumber_transaksi === "PENGAJUAN" && r.status === "DIAJUKAN" && (!r.diajukan_oleh || r.diajukan_oleh === profile.user_id);
+        }).map(function (r) { return r.id; });
 
-        if (nullIds.length === 0) {
+        if (autoCheckIds.length === 0) {
           finishList(rows, {}, {});
           return;
         }
@@ -462,9 +509,9 @@
         const pBatch = Supa.getClient()
           .from("kasir_gudang_batch")
           .select("transaksi_stok_id, jumlah_trx_kasir")
-          .in("transaksi_stok_id", nullIds);
+          .in("transaksi_stok_id", autoCheckIds);
 
-        const pSkip = profile.role === "staf"
+        const pSkip = (isClaimRole() && nullIds.length > 0)
           ? Supa.getClient()
               .from("kasir_gudang_batch_skip")
               .select("transaksi_stok_id")
@@ -489,6 +536,8 @@
             sRes.data.forEach(function (s) {
               skipMap[s.transaksi_stok_id] = true;
             });
+          } else if (sRes.error) {
+            state.autoNotice = { kind: "error", text: "Gagal membaca daftar antrean dilewati: " + sRes.error.message };
           }
           finishList(rows, batchMap, skipMap);
         });
@@ -768,8 +817,8 @@
             '</div>' +
             '<div class="text-sm mt-1" style="color:var(--slate-700);">' +
               (isMgr
-                ? 'Karena Anda pengaju transaksi ini, minta Kepala Gudang/Owner lain memindai QR Anda.'
-                : 'Tunjukkan PDF QR (atau kode cadangan 6 digit di PDF) ke Kepala Gudang saat pengambilan. QR hangus sekali pakai.') +
+                ? 'Karena Anda pengaju transaksi ini, minta Kepala Gudang/Owner lain atau PLT aktif memindai QR Anda.'
+                : 'Tunjukkan PDF QR (atau kode cadangan 6 digit di PDF) ke Kepala Gudang / PLT aktif saat pengambilan. QR hangus sekali pakai.') +
             '</div>' +
             '<div class="flex flex-wrap gap-2 mt-2">' +
               '<button type="button" class="btn btn-primary btn-sm" data-pj-dl-pdf="' + UI.escapeHtml(r.id) + '"' + (busy ? ' disabled' : '') + '>' +
@@ -1318,12 +1367,13 @@
 
     function renderDaftarTab(mount) {
       const filters = ["SEMUA", "DIAJUKAN", "MENUNGGU_TERIMA", "SELESAI", "DIBATALKAN"];
-      const isStaf = profile.role === "staf";
-      const skippedCount = isStaf ? state.listRows.filter(function (r) {
+      const canClaim = isClaimRole();
+      const pltInfo = getActivePlt();
+      const skippedCount = canClaim ? state.listRows.filter(function (r) {
         return isUnclaimedAutoRow(r) && Boolean(state.skipMap[r.id]);
       }).length : 0;
       const visibleRows = state.listRows.filter(function (r) {
-        if (isStaf && !state.showSkipped && isUnclaimedAutoRow(r) && state.skipMap[r.id]) {
+        if (canClaim && !state.showSkipped && isUnclaimedAutoRow(r) && state.skipMap[r.id]) {
           return false;
         }
         return true;
@@ -1333,19 +1383,26 @@
             (state.autoNotice.kind === "error" ? "#fecaca;background:#fef2f2;color:#991b1b;" : state.autoNotice.kind === "success" ? "#a7f3d0;background:#ecfdf5;color:#065f46;" : "#bae6fd;background:#f0f9ff;color:#075985;") +
             '">' + UI.escapeHtml(state.autoNotice.text) + "</div>"
         : "";
+      const skippedBannerHtml = (canClaim && skippedCount > 0 && !state.showSkipped && visibleRows.length > 0)
+        ? '<div class="flex items-center justify-between flex-wrap gap-2 text-sm" style="margin-bottom:12px;padding:9px 12px;border-radius:var(--radius-sm);border:1px solid #cbd5e1;background:#f8fafc;color:#334155;">' +
+            "<span>Ada <strong>" + skippedCount + " antrean kasir</strong> yang Anda pilih Tidak Mengajukan. Anda tetap dapat mengajukannya kembali selama belum diambil user lain.</span>" +
+            '<button type="button" class="btn btn-outline btn-sm" id="pj-banner-show-skipped">Tampilkan &amp; Ajukan Kembali (' + skippedCount + ")</button>" +
+          "</div>"
+        : "";
 
       mount.innerHTML =
         '<div class="card">' +
           '<div class="card-header">' +
-            '<div><h3 class="card-title">Daftar Pengajuan Barang Keluar</h3><p class="card-sub">' + (isMgr ? "Menampilkan seluruh pengajuan cabang" : "Menampilkan pengajuan Anda &amp; antrean kasir cabang " + UI.escapeHtml(defaultCabang)) + "</p></div>" +
+            '<div><h3 class="card-title">Daftar Pengajuan Barang Keluar</h3><p class="card-sub">' + ((isMgr || pltInfo) ? "Menampilkan seluruh pengajuan cabang" : "Menampilkan pengajuan Anda &amp; antrean kasir cabang " + UI.escapeHtml(defaultCabang)) + "</p></div>" +
             '<button type="button" class="btn btn-outline btn-sm" id="pj-list-refresh">' + UI.icon("refresh") + "<span>Muat Ulang</span></button>" +
           "</div>" +
           noticeHtml +
+          skippedBannerHtml +
           '<div class="flex flex-wrap gap-2 items-center" style="margin-bottom:12px;">' +
             filters.map(function (st) {
               return '<button type="button" class="btn btn-sm ' + (state.statusFilter === st ? "btn-primary" : "btn-outline") + '" data-pj-filter="' + st + '">' + UI.escapeHtml(st === "SEMUA" ? "Semua" : st.replace(/_/g, " ")) + "</button>";
             }).join("") +
-            (isStaf && skippedCount > 0
+            (canClaim && skippedCount > 0
               ? '<button type="button" class="btn btn-sm ' + (state.showSkipped ? "btn-soft" : "btn-outline") + '" id="pj-toggle-skipped">' +
                   (state.showSkipped ? "Sembunyikan Dilewati (" + skippedCount + ")" : "Tampilkan Dilewati (" + skippedCount + ")") +
                 "</button>"
@@ -1358,16 +1415,23 @@
               : state.listRows.length === 0
                 ? UI.renderEmpty("Belum ada pengajuan", "Pengajuan baru yang dikirim akan tampil di daftar ini.")
                 : visibleRows.length === 0
-                  ? UI.renderEmpty("Semua antrean sedang dilewati", "Klik Tampilkan Dilewati untuk melihat atau mengajukan kembali antrean kasir.")
+                  ? '<div style="text-align:center;padding:28px 16px;border:1px dashed var(--border-soft);border-radius:var(--radius-sm);background:#f8fafc;">' +
+                      '<div style="font-weight:700;font-size:14px;color:var(--slate-800);">Semua antrean sedang dilewati (' + skippedCount + ")</div>" +
+                      '<p class="text-sm" style="color:var(--slate-600);margin:6px auto 14px;max-width:440px;">Anda tetap dapat mengajukan kembali antrean kasir tersebut selama belum diajukan Staf atau Kepala Gudang lain.</p>' +
+                      '<button type="button" class="btn btn-primary btn-sm" id="pj-empty-show-skipped">Tampilkan &amp; Ajukan Kembali (' + skippedCount + ")</button>" +
+                    "</div>"
                   : '<div style="display:flex;flex-direction:column;gap:10px;">' +
                       visibleRows.map(function (r) {
                         const isUnclaimedAuto = isUnclaimedAutoRow(r);
+                        const isMyClaimedAuto = canClaim && isClaimedAutoMine(r);
                         const isSkipped = Boolean(isUnclaimedAuto && state.skipMap[r.id]);
                         const busyMode = state.autoBusy[r.id] || "";
-                        const jmlTrxAuto = isUnclaimedAuto ? Number(state.batchMap[r.id] || 0) : 0;
+                        const jmlTrxAuto = (isUnclaimedAuto || isMyClaimedAuto) ? Number(state.batchMap[r.id] || 0) : 0;
+                        const isSelfRow = Boolean(r.diajukan_oleh && r.diajukan_oleh === profile.user_id);
+                        const isOpsRow = canOperateRow(r);
                         const canDraft = !isUnclaimedAuto && ["DIAJUKAN", "SIAP_DIAMBIL", "MENUNGGU_TERIMA"].indexOf(r.status) !== -1;
-                        const canPack = isMgr && r.status === "DIAJUKAN" && !isUnclaimedAuto;
-                        const canScan = isMgr && r.status === "MENUNGGU_TERIMA" && r.diajukan_oleh && r.diajukan_oleh !== profile.user_id;
+                        const canPack = isOpsRow && r.status === "DIAJUKAN" && !isUnclaimedAuto && !isSelfRow;
+                        const canScan = isOpsRow && r.status === "MENUNGGU_TERIMA" && r.diajukan_oleh && !isSelfRow;
                         const cardStyle = isUnclaimedAuto
                           ? "border:1px solid #f59e0b;border-radius:var(--radius-sm);padding:12px;background:#fffbeb;"
                           : "border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:12px;background:#ffffff;";
@@ -1381,8 +1445,10 @@
                               "</div>" +
                               '<div class="flex flex-wrap gap-2 items-center">' +
                                 (isUnclaimedAuto
-                                  ? '<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;">Belum Diajukan Staf' + (jmlTrxAuto > 0 ? " (" + jmlTrxAuto + " trx)" : "") + "</span>"
-                                  : "") +
+                                  ? '<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;">Belum Diajukan' + (jmlTrxAuto > 0 ? " (" + jmlTrxAuto + " trx)" : "") + "</span>"
+                                  : (isMyClaimedAuto
+                                    ? '<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#dcfce7;color:#166534;border:1px solid #86efac;">Diajukan Anda' + (jmlTrxAuto > 0 ? " (" + jmlTrxAuto + " trx)" : "") + "</span>"
+                                    : "")) +
                                 (isSkipped
                                   ? '<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#e2e8f0;color:#334155;">Dilewati Anda</span>'
                                   : "") +
@@ -1391,20 +1457,24 @@
                             "</div>" +
                             (isUnclaimedAuto
                               ? '<div class="text-sm" style="margin-top:6px;color:#92400e;">' +
-                                  (isStaf
-                                    ? "Pilih <strong>Ajukan</strong> agar diproses gudang dan OTP WA serah-terima masuk ke akun Anda, atau <strong>Tidak Mengajukan</strong> untuk melewati (tetap terbuka bagi staf lain)."
-                                    : "Menunggu staf cabang memilih <strong>Ajukan</strong> sebelum barang dapat disiapkan/packing.") +
+                                  (canClaim
+                                    ? "Pilih <strong>Ajukan</strong> agar terkunci atas nama Anda dan OTP WA serah-terima masuk ke akun Anda, atau <strong>Tidak Mengajukan</strong> untuk melewati (tetap terbuka bagi Staf/Kepala Gudang lain &amp; Anda tetap dapat mengajukannya kembali)."
+                                    : "Menunggu Staf atau Kepala Gudang cabang memilih <strong>Ajukan</strong> sebelum barang dapat disiapkan/packing.") +
                                 "</div>"
-                              : "") +
+                              : (isMyClaimedAuto
+                                ? '<div class="text-sm" style="margin-top:6px;color:#166534;">Sedang diajukan atas nama Anda (terkunci bagi Staf/Kepala Gudang lain). Menunggu packing pihak lain (Owner/Kepala Gudang lain/PLT aktif), atau pilih <strong>Tidak Mengajukan</strong> untuk melepas pengajuan.</div>'
+                                : "")) +
                             '<div data-pj-otp-wrap="' + UI.escapeHtml(r.id) + '">' + buildOtpPanelHtml(r) + "</div>" +
                             '<div class="flex flex-wrap gap-2 mt-3">' +
                               '<button type="button" class="btn btn-outline btn-sm" data-pj-detail="' + UI.escapeHtml(r.id) + '">Rincian Barang</button>' +
-                              (isUnclaimedAuto && isStaf
+                              (isUnclaimedAuto && canClaim
                                 ? '<button type="button" class="btn btn-primary btn-sm" data-pj-claim="' + UI.escapeHtml(r.id) + '"' + (busyMode ? " disabled" : "") + ">" + (busyMode === "klaim" ? "Mengajukan..." : "Ajukan") + "</button>" +
                                   (isSkipped
                                     ? '<button type="button" class="btn btn-outline btn-sm" data-pj-unskip="' + UI.escapeHtml(r.id) + '"' + (busyMode ? " disabled" : "") + ">" + (busyMode === "skip" ? "Memproses..." : "Batal Lewati") + "</button>"
                                     : '<button type="button" class="btn btn-outline btn-sm" data-pj-skip="' + UI.escapeHtml(r.id) + '"' + (busyMode ? " disabled" : "") + ">" + (busyMode === "skip" ? "Memproses..." : "Tidak Mengajukan") + "</button>")
-                                : "") +
+                                : (isMyClaimedAuto
+                                  ? '<button type="button" class="btn btn-outline btn-sm" data-pj-skip="' + UI.escapeHtml(r.id) + '"' + (busyMode ? " disabled" : "") + ">" + (busyMode === "skip" ? "Melepas..." : "Tidak Mengajukan") + "</button>"
+                                  : "")) +
                               (canDraft
                                 ? '<button type="button" class="btn btn-soft btn-sm" data-pj-draft-pdf="' + UI.escapeHtml(r.id) + '">Draft PDF</button>' +
                                   '<button type="button" class="btn btn-outline btn-sm" data-pj-draft-txt="' + UI.escapeHtml(r.id) + '">Draft Teks</button>'
@@ -1423,6 +1493,20 @@
       if (toggleSkipBtn) {
         toggleSkipBtn.addEventListener("click", function () {
           state.showSkipped = !state.showSkipped;
+          renderTabBody();
+        });
+      }
+      const emptyShowBtn = document.getElementById("pj-empty-show-skipped");
+      if (emptyShowBtn) {
+        emptyShowBtn.addEventListener("click", function () {
+          state.showSkipped = true;
+          renderTabBody();
+        });
+      }
+      const bannerShowBtn = document.getElementById("pj-banner-show-skipped");
+      if (bannerShowBtn) {
+        bannerShowBtn.addEventListener("click", function () {
+          state.showSkipped = true;
           renderTabBody();
         });
       }
