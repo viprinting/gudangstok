@@ -483,7 +483,7 @@
 
       let q = Supa.getClient()
         .from("transaksi_stok")
-        .select("id, nomor_bukti, jenis, cabang_asal, tujuan_cabang, status, catatan, diajukan_at, created_at")
+        .select("id, nomor_bukti, jenis, sumber_transaksi, cabang_asal, tujuan_cabang, status, catatan, diajukan_oleh, diajukan_at, created_at")
         .eq("jenis", "KELUAR")
         .order("created_at", { ascending: false })
         .limit(40);
@@ -582,6 +582,10 @@
       }
 
       const trx = state.selectedTrx;
+      if (trx.diajukan_oleh === null) {
+        UI.toast("Antrean " + trx.nomor_bukti + " belum diajukan staf. Minta staf memilih Ajukan terlebih dahulu.", "warning", 5000);
+        return;
+      }
       const isUpdate = trx.status === "MENUNGGU_TERIMA";
       UI.confirmModal({
         title: isUpdate ? "Simpan Revisi Qty Fisik?" : "Tandai Siap Serah-Terima?",
@@ -953,6 +957,11 @@
                   '</div>' +
                   '<button type="button" class="btn btn-outline btn-sm" id="pk-back-list">Kembali</button>' +
                 '</div>' +
+                (state.selectedTrx.diajukan_oleh === null
+                  ? '<div class="text-sm" style="margin-bottom:12px;padding:10px 12px;border:1px solid #f59e0b;border-radius:var(--radius-sm);background:#fffbeb;color:#92400e;">' +
+                      '<strong>Belum Diajukan Staf.</strong> Antrean ini belum diklaim oleh staf cabang di menu <strong>Pengajuan</strong>. Barang dapat dilihat terlebih dahulu, tetapi <strong>Tandai Siap Diambil</strong> terkunci sampai staf memilih <strong>Ajukan</strong> agar penerima OTP WA jelas.' +
+                    '</div>'
+                  : '') +
                 (state.detailLoading
                   ? UI.renderLoading("Memuat rincian barang...")
                   : '<div style="display:flex;flex-direction:column;gap:10px;">' +
@@ -971,7 +980,7 @@
                             '<div class="flex flex-wrap gap-2 mt-2">' +
                               '<div style="min-width:120px;max-width:200px;flex:1;">' +
                                 '<label class="form-label" style="font-size:11.5px;">Qty Fisik</label>' +
-                                '<input type="text" inputmode="decimal" class="form-control" data-pk-qty="' + idx + '" value="' + UI.escapeHtml(it.qty_fisik) + '" style="min-height:38px;">' +
+                                '<input type="text" inputmode="decimal" class="form-control" data-pk-qty="' + idx + '" value="' + UI.escapeHtml(it.qty_fisik) + '" style="min-height:38px;"' + (state.selectedTrx.diajukan_oleh === null ? ' disabled' : '') + '>' +
                               '</div>' +
                             '</div>' +
                           '</div>'
@@ -980,10 +989,12 @@
                     '</div>' +
                     '<div class="floating-action-bar items-center justify-between flex-wrap">' +
                       '<div style="font-size:13px;font-weight:700;color:var(--emerald-900);">' + state.detailItems.length + ' jenis barang dicek<span id="pk-shortage-summary" class="text-sm" style="color:var(--rose-text);font-weight:700;display:' + (shortCount > 0 ? 'inline' : 'none') + ';"> | ' + shortCount + ' stok kurang</span></div>' +
-                      '<button type="button" class="btn btn-primary" id="pk-btn-ready"' + (state.submitting ? ' disabled' : '') + '>' +
-                        (state.submitting
-                          ? '<span class="spinner spinner-sm"></span><span>Menyimpan...</span>'
-                          : UI.icon("check") + '<span>' + (state.selectedTrx.status === "DIAJUKAN" ? "Tandai Siap Diambil" : "Simpan Revisi Qty Fisik") + '</span>') +
+                      '<button type="button" class="btn btn-primary" id="pk-btn-ready"' + (state.submitting || state.selectedTrx.diajukan_oleh === null ? ' disabled' : '') + '>' +
+                        (state.selectedTrx.diajukan_oleh === null
+                          ? '<span>Menunggu Pengajuan Staf</span>'
+                          : (state.submitting
+                              ? '<span class="spinner spinner-sm"></span><span>Menyimpan...</span>'
+                              : UI.icon("check") + '<span>' + (state.selectedTrx.status === "DIAJUKAN" ? "Tandai Siap Diambil" : "Simpan Revisi Qty Fisik") + '</span>')) +
                       '</button>' +
                     '</div>') +
               '</div>'
@@ -1006,17 +1017,23 @@
                   ? UI.renderEmpty("Antrean kosong", "Tidak ada pengajuan pada status ini.")
                   : '<div style="display:flex;flex-direction:column;gap:10px;">' +
                       state.rows.map(function (r, idx) {
+                        const isUnclaimed = r.status === "DIAJUKAN" && r.diajukan_oleh === null;
+                        const rowStyle = isUnclaimed
+                          ? "border:1px solid #f59e0b;border-radius:var(--radius-sm);padding:12px;background:#fffbeb;"
+                          : "border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:12px;background:#fff;";
                         return (
-                          '<div style="border:1px solid var(--border-soft);border-radius:var(--radius-sm);padding:12px;background:#fff;">' +
+                          '<div style="' + rowStyle + '">' +
                             '<div class="flex items-center justify-between flex-wrap gap-2">' +
                               '<div>' +
                                 '<div class="mono" style="font-weight:800;font-size:13.5px;color:var(--emerald-900);">' + UI.escapeHtml(r.nomor_bukti) + '</div>' +
                                 '<div class="text-sm" style="color:var(--slate-600);">Tujuan: <strong>' + UI.escapeHtml(r.tujuan_cabang) + '</strong> | ' + UI.escapeHtml(UI.formatWitaDateTime(r.diajukan_at || r.created_at)) + '</div>' +
                                 (r.catatan ? '<div class="text-sm" style="color:var(--slate-700);margin-top:2px;">' + UI.escapeHtml(r.catatan) + '</div>' : '') +
+                                (isUnclaimed ? '<div class="text-sm" style="color:#92400e;margin-top:4px;">Menunggu staf cabang memilih <strong>Ajukan</strong> sebelum dapat disiapkan.</div>' : '') +
                               '</div>' +
-                              '<div class="flex items-center gap-2">' +
+                              '<div class="flex items-center flex-wrap gap-2">' +
+                                (isUnclaimed ? '<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;">Belum Diajukan Staf</span>' : '') +
                                 UI.renderStatusBadge(r.status) +
-                                '<button type="button" class="btn btn-primary btn-sm" data-pk-open="' + idx + '">' + (r.status === "DIAJUKAN" ? "Siapkan" : "Ubah Qty") + '</button>' +
+                                '<button type="button" class="btn ' + (isUnclaimed ? 'btn-outline' : 'btn-primary') + ' btn-sm" data-pk-open="' + idx + '">' + (isUnclaimed ? "Lihat" : (r.status === "DIAJUKAN" ? "Siapkan" : "Ubah Qty")) + '</button>' +
                               '</div>' +
                             '</div>' +
                           '</div>'
