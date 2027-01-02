@@ -1,4 +1,4 @@
-﻿/* View Profil & Akun Gudang - Kelola Akun & Migrasi Email ke Nomor WA */
+/* View Profil & Akun Gudang - Kelola Akun, Migrasi WA & Delegasi PLT */
 (function () {
   "use strict";
 
@@ -31,6 +31,21 @@
         role: "staf",
         cabang: String(CFG.DEFAULT_CABANG || "blimi"),
         password: ""
+      },
+      pltRows: [],
+      pltLoading: false,
+      pltSaving: false,
+      pltError: null,
+      pltFormMode: null, // null | "create" | "revoke"
+      pltTargetRow: null,
+      pltFormError: null,
+      pltDraft: {
+        penerima_id: "",
+        cabang: String((me && me.cabang) || CFG.DEFAULT_CABANG || "blimi"),
+        mulai_at: "",
+        selesai_at: "",
+        alasan: "",
+        alasan_cabut: ""
       }
     };
 
@@ -380,6 +395,470 @@
       });
     }
 
+    const WITA_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+    function pad2(n) {
+      return n < 10 ? "0" + n : String(n);
+    }
+
+    function toWitaInputValue(msOrDate) {
+      const ms = (msOrDate instanceof Date) ? msOrDate.getTime() : Number(msOrDate);
+      if (!Number.isFinite(ms)) return "";
+      const d = new Date(ms + WITA_OFFSET_MS);
+      return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) +
+        "T" + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+    }
+
+    function parseWitaInputToIso(val) {
+      const s = String(val || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) return null;
+      const d = new Date(s + ":00+08:00");
+      if (!Number.isFinite(d.getTime())) return null;
+      return d.toISOString();
+    }
+
+    function getActivePltMap() {
+      const map = {};
+      const nowMs = Date.now();
+      state.pltRows.forEach(function (d) {
+        if (d && d.status === "AKTIF" && d.penerima_id) {
+          const endMs = d.selesai_at ? new Date(d.selesai_at).getTime() : 0;
+          if (Number.isFinite(endMs) && endMs > nowMs) {
+            map[d.penerima_id] = d;
+          }
+        }
+      });
+      return map;
+    }
+
+    function getPltCandidateRows() {
+      const myCabang = String((me && me.cabang) || "").trim().toLowerCase();
+      return state.rows.filter(function (r) {
+        if (!r || r.role !== "staf" || r.aktif !== true) return false;
+        if (r.user_id === me.user_id) return false;
+        if (r.status_approval === "pending" || r.status_approval === "rejected") return false;
+        if (isKepala && !isOwner) {
+          return String(r.cabang || "").trim().toLowerCase() === myCabang;
+        }
+        return true;
+      });
+    }
+
+    function canRevokePltRow(row) {
+      if (!row || row.status !== "AKTIF") return false;
+      if (isOwner) return true;
+      if (isKepala) {
+        const myCabang = String((me && me.cabang) || "").trim().toLowerCase();
+        return row.pemberi_id === me.user_id ||
+          String(row.cabang || "").trim().toLowerCase() === myCabang;
+      }
+      return false;
+    }
+
+    function loadDelegasiPlt() {
+      if (!canManage || !Supa.isConfigured()) return;
+      state.pltLoading = true;
+      state.pltError = null;
+      if (document.getElementById("ak-root")) render();
+      Supa.getClient()
+        .rpc("rpc_daftar_delegasi_plt")
+        .then(function (res) {
+          state.pltLoading = false;
+          if (res.error) {
+            state.pltError = res.error.message || "Gagal memuat daftar delegasi PLT.";
+            state.pltRows = [];
+          } else {
+            state.pltRows = Array.isArray(res.data) ? res.data : [];
+          }
+          if (document.getElementById("ak-root")) render();
+        }, function (err) {
+          state.pltLoading = false;
+          state.pltError = (err && err.message) ? err.message : "Koneksi terputus saat memuat PLT.";
+          if (document.getElementById("ak-root")) render();
+        });
+    }
+
+    function openPltCreateForm() {
+      if (!canManage) return;
+      const nowMs = Date.now();
+      const candidates = getPltCandidateRows();
+      const activeMap = getActivePltMap();
+      const firstAvail = candidates.find(function (c) { return !activeMap[c.user_id]; }) || null;
+      state.pltFormMode = "create";
+      state.pltTargetRow = null;
+      state.pltFormError = null;
+      state.pltDraft = {
+        penerima_id: firstAvail ? firstAvail.user_id : "",
+        cabang: firstAvail ? String(firstAvail.cabang || me.cabang || CFG.DEFAULT_CABANG || "blimi") : String((me && me.cabang) || CFG.DEFAULT_CABANG || "blimi"),
+        mulai_at: toWitaInputValue(nowMs),
+        selesai_at: toWitaInputValue(nowMs + 24 * 60 * 60 * 1000),
+        alasan: "",
+        alasan_cabut: ""
+      };
+      render();
+      const sel = document.getElementById("ak-plt-penerima");
+      if (sel) sel.focus();
+    }
+
+    function openPltRevokeForm(row) {
+      if (!canRevokePltRow(row)) return;
+      state.pltFormMode = "revoke";
+      state.pltTargetRow = row;
+      state.pltFormError = null;
+      state.pltDraft.alasan_cabut = "";
+      render();
+      const inp = document.getElementById("ak-plt-alasan-cabut");
+      if (inp) inp.focus();
+    }
+
+    function closePltForm() {
+      state.pltFormMode = null;
+      state.pltTargetRow = null;
+      state.pltFormError = null;
+      state.pltSaving = false;
+      render();
+    }
+
+    function submitPltCreate(e) {
+      e.preventDefault();
+      if (state.pltSaving) return;
+
+      const penerimaEl = document.getElementById("ak-plt-penerima");
+      const cabangEl = document.getElementById("ak-plt-cabang");
+      const mulaiEl = document.getElementById("ak-plt-mulai");
+      const selesaiEl = document.getElementById("ak-plt-selesai");
+      const alasanEl = document.getElementById("ak-plt-alasan");
+
+      const penerimaId = penerimaEl ? String(penerimaEl.value || "").trim() : "";
+      const cabang = cabangEl ? String(cabangEl.value || "").trim() : String((me && me.cabang) || CFG.DEFAULT_CABANG || "blimi");
+      const mulaiVal = mulaiEl ? String(mulaiEl.value || "").trim() : "";
+      const selesaiVal = selesaiEl ? String(selesaiEl.value || "").trim() : "";
+      const alasan = alasanEl ? String(alasanEl.value || "").trim() : "";
+
+      state.pltDraft.penerima_id = penerimaId;
+      state.pltDraft.cabang = cabang;
+      state.pltDraft.mulai_at = mulaiVal;
+      state.pltDraft.selesai_at = selesaiVal;
+      state.pltDraft.alasan = alasan;
+
+      if (!penerimaId) {
+        state.pltFormError = "Pilih staf aktif penerima delegasi PLT terlebih dahulu.";
+        render();
+        return;
+      }
+      if (alasan.length < 5) {
+        state.pltFormError = "Alasan delegasi wajib diisi minimal 5 karakter.";
+        render();
+        return;
+      }
+
+      const mulaiIso = parseWitaInputToIso(mulaiVal);
+      const selesaiIso = parseWitaInputToIso(selesaiVal);
+      if (!mulaiIso || !selesaiIso) {
+        state.pltFormError = "Format waktu mulai dan selesai WITA tidak valid.";
+        render();
+        return;
+      }
+      const mulaiMs = new Date(mulaiIso).getTime();
+      const selesaiMs = new Date(selesaiIso).getTime();
+      if (selesaiMs <= Date.now()) {
+        state.pltFormError = "Waktu selesai delegasi harus di masa depan.";
+        render();
+        return;
+      }
+      if (selesaiMs <= mulaiMs) {
+        state.pltFormError = "Waktu selesai harus lebih besar dari waktu mulai.";
+        render();
+        return;
+      }
+      if ((selesaiMs - mulaiMs) > (7 * 24 * 60 * 60 * 1000)) {
+        state.pltFormError = "Durasi delegasi PLT maksimal 7 hari.";
+        render();
+        return;
+      }
+
+      state.pltSaving = true;
+      state.pltFormError = null;
+      render();
+
+      Supa.getClient()
+        .rpc("rpc_buat_delegasi_plt", {
+          p_penerima_id: penerimaId,
+          p_selesai_at: selesaiIso,
+          p_alasan: alasan,
+          p_mulai_at: mulaiIso,
+          p_cabang: isOwner ? (cabang || null) : null,
+          p_izinkan_batch: false
+        })
+        .then(function (res) {
+          state.pltSaving = false;
+          if (res.error) {
+            state.pltFormError = res.error.message || "Gagal membuat delegasi PLT.";
+            if (document.getElementById("ak-root")) render();
+            return;
+          }
+          state.pltFormMode = null;
+          state.pltTargetRow = null;
+          state.pltFormError = null;
+          UI.toast("Delegasi PLT berhasil disimpan.", "success", 4500);
+          loadDelegasiPlt();
+        }, function (err) {
+          state.pltSaving = false;
+          state.pltFormError = (err && err.message) ? err.message : "Koneksi terputus.";
+          if (document.getElementById("ak-root")) render();
+        });
+    }
+
+    function submitPltRevoke(e) {
+      e.preventDefault();
+      if (state.pltSaving || !state.pltTargetRow) return;
+      const inp = document.getElementById("ak-plt-alasan-cabut");
+      const alasanCabut = inp ? String(inp.value || "").trim() : "";
+      state.pltDraft.alasan_cabut = alasanCabut;
+      state.pltSaving = true;
+      state.pltFormError = null;
+      render();
+
+      const targetName = state.pltTargetRow.penerima_nama || "staf";
+      Supa.getClient()
+        .rpc("rpc_cabut_delegasi_plt", {
+          p_delegasi_id: state.pltTargetRow.id,
+          p_alasan_cabut: alasanCabut || null
+        })
+        .then(function (res) {
+          state.pltSaving = false;
+          if (res.error) {
+            state.pltFormError = res.error.message || "Gagal mencabut delegasi PLT.";
+            if (document.getElementById("ak-root")) render();
+            return;
+          }
+          state.pltFormMode = null;
+          state.pltTargetRow = null;
+          state.pltFormError = null;
+          state.pltDraft.alasan_cabut = "";
+          UI.toast("Delegasi PLT " + targetName + " telah dicabut.", "info", 4500);
+          loadDelegasiPlt();
+        }, function (err) {
+          state.pltSaving = false;
+          state.pltFormError = (err && err.message) ? err.message : "Koneksi terputus.";
+          if (document.getElementById("ak-root")) render();
+        });
+    }
+
+    function renderPltBadge(statusEfektif) {
+      const s = String(statusEfektif || "KEDALUWARSA").toUpperCase();
+      if (s === "AKTIF") return '<span class="badge badge-emerald">AKTIF</span>';
+      if (s === "TERJADWAL") return '<span class="badge badge-sky">TERJADWAL</span>';
+      if (s === "DICABUT") return '<span class="badge badge-rose">DICABUT</span>';
+      return '<span class="badge badge-amber">KEDALUWARSA</span>';
+    }
+
+    function renderPltSection() {
+      if (!canManage) return "";
+      const candidates = getPltCandidateRows();
+      const activeMap = getActivePltMap();
+      const formHtml = (state.pltFormMode === "create")
+        ? '<div class="card" style="margin-bottom:14px;border:1px solid var(--emerald-300,#6ee7b7);background:#f8fafc;">' +
+            '<div class="card-header">' +
+              '<div><h4 class="card-title" style="font-size:15px;">Tunjuk PLT Sementara</h4><p class="card-sub">Waktu input memakai zona waktu WITA (UTC+08:00).</p></div>' +
+              '<button type="button" class="btn btn-outline btn-sm" id="ak-plt-cancel">Batal</button>' +
+            '</div>' +
+            (state.pltFormError
+              ? '<div class="alert-banner danger" style="margin-bottom:12px;"><div>' + UI.escapeHtml(state.pltFormError) + '</div></div>'
+              : '') +
+            '<form id="ak-plt-form" novalidate>' +
+              '<div class="form-group">' +
+                '<label class="form-label" for="ak-plt-penerima">Staf Penerima PLT</label>' +
+                '<select id="ak-plt-penerima" class="form-control" required>' +
+                  '<option value="">-- Pilih Staf Aktif --</option>' +
+                  candidates.map(function (c) {
+                    const held = Boolean(activeMap[c.user_id]);
+                    const sel = state.pltDraft.penerima_id === c.user_id ? ' selected' : '';
+                    return '<option value="' + UI.escapeHtml(c.user_id) + '"' + sel + (held ? ' disabled' : '') + '>' +
+                      UI.escapeHtml(c.nama_lengkap) + ' (' + UI.escapeHtml(c.cabang || '-') + ')' + (held ? ' - Sudah PLT Aktif' : '') +
+                      '</option>';
+                  }).join("") +
+                '</select>' +
+                (candidates.length === 0
+                  ? '<div class="form-hint mt-1 mb-0" style="color:#b45309;">Belum ada staf aktif yang memenuhi syarat di cabang Anda.</div>'
+                  : '<div class="form-hint mt-1 mb-0">Aturan 2 pihak tetap berlaku: PLT tidak dapat memproses/memindai pengajuannya sendiri.</div>') +
+              '</div>' +
+              '<div class="form-group">' +
+                '<label class="form-label" for="ak-plt-cabang">Cabang</label>' +
+                (isOwner
+                  ? '<input id="ak-plt-cabang" class="form-control" type="text" value="' + UI.escapeHtml(state.pltDraft.cabang) + '" placeholder="blimi">'
+                  : '<input id="ak-plt-cabang" type="hidden" value="' + UI.escapeHtml((me && me.cabang) || '') + '">' +
+                    '<div class="form-control" style="background:#f1f5f9;color:var(--slate-700);">' + UI.escapeHtml((me && me.cabang) || '-') + ' (cabang Anda)</div>') +
+              '</div>' +
+              '<div class="form-group">' +
+                '<label class="form-label" for="ak-plt-mulai">Mulai (WITA)</label>' +
+                '<input id="ak-plt-mulai" class="form-control" type="datetime-local" value="' + UI.escapeHtml(state.pltDraft.mulai_at) + '" required>' +
+              '</div>' +
+              '<div class="form-group">' +
+                '<label class="form-label" for="ak-plt-selesai">Selesai (WITA, maks. 7 hari)</label>' +
+                '<input id="ak-plt-selesai" class="form-control" type="datetime-local" value="' + UI.escapeHtml(state.pltDraft.selesai_at) + '" required>' +
+                '<div class="flex gap-2 flex-wrap mt-2">' +
+                  '<span class="text-sm" style="color:var(--slate-600);align-self:center;">Preset durasi:</span>' +
+                  '<button type="button" class="btn btn-outline btn-sm" data-ak-plt-preset="4">+4 Jam</button>' +
+                  '<button type="button" class="btn btn-outline btn-sm" data-ak-plt-preset="24">+1 Hari</button>' +
+                  '<button type="button" class="btn btn-outline btn-sm" data-ak-plt-preset="72">+3 Hari</button>' +
+                  '<button type="button" class="btn btn-outline btn-sm" data-ak-plt-preset="168">+7 Hari</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="form-group">' +
+                '<label class="form-label" for="ak-plt-alasan">Alasan Delegasi (min. 5 karakter)</label>' +
+                '<textarea id="ak-plt-alasan" class="form-control" rows="2" placeholder="Contoh: Cuti / dinas luar kota Kepala Gudang" required>' + UI.escapeHtml(state.pltDraft.alasan) + '</textarea>' +
+              '</div>' +
+              '<div class="flex gap-2 flex-wrap">' +
+                '<button type="submit" class="btn btn-primary" id="ak-plt-submit"' + (state.pltSaving ? ' disabled' : '') + '>' +
+                  (state.pltSaving ? '<span class="spinner spinner-sm"></span><span>Menyimpan...</span>' : '<span>Simpan Delegasi PLT</span>') +
+                '</button>' +
+                '<button type="button" class="btn btn-outline" id="ak-plt-cancel-2"' + (state.pltSaving ? ' disabled' : '') + '>Batal</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>'
+        : (state.pltFormMode === "revoke" && state.pltTargetRow)
+          ? '<div class="card" style="margin-bottom:14px;border:1px solid #fca5a5;background:#fef2f2;">' +
+              '<div class="card-header">' +
+                '<div><h4 class="card-title" style="font-size:15px;">Cabut Delegasi PLT: ' + UI.escapeHtml(state.pltTargetRow.penerima_nama || '-') + '</h4>' +
+                '<p class="card-sub">Cabang ' + UI.escapeHtml(state.pltTargetRow.cabang || '-') + ' &middot; s.d. ' + UI.escapeHtml(UI.formatWitaDateTime(state.pltTargetRow.selesai_at)) + '</p></div>' +
+                '<button type="button" class="btn btn-outline btn-sm" id="ak-plt-revoke-cancel">Batal</button>' +
+              '</div>' +
+              (state.pltFormError
+                ? '<div class="alert-banner danger" style="margin-bottom:12px;"><div>' + UI.escapeHtml(state.pltFormError) + '</div></div>'
+                : '') +
+              '<form id="ak-plt-revoke-form" novalidate>' +
+                '<div class="form-group">' +
+                  '<label class="form-label" for="ak-plt-alasan-cabut">Alasan Pencabutan (opsional)</label>' +
+                  '<input id="ak-plt-alasan-cabut" class="form-control" type="text" value="' + UI.escapeHtml(state.pltDraft.alasan_cabut) + '" placeholder="Contoh: Kepala Gudang sudah kembali bertugas">' +
+                '</div>' +
+                '<div class="flex gap-2 flex-wrap">' +
+                  '<button type="submit" class="btn btn-outline" id="ak-plt-revoke-submit" style="border-color:#dc2626;color:#b91c1c;background:#fff;"' + (state.pltSaving ? ' disabled' : '') + '>' +
+                    (state.pltSaving ? '<span class="spinner spinner-sm"></span><span>Mencabut...</span>' : '<span>Konfirmasi Cabut PLT</span>') +
+                  '</button>' +
+                  '<button type="button" class="btn btn-outline" id="ak-plt-revoke-cancel-2"' + (state.pltSaving ? ' disabled' : '') + '>Batal</button>' +
+                '</div>' +
+              '</form>' +
+            '</div>'
+          : '';
+
+      return (
+        '<div class="card" style="margin-top:14px;">' +
+          '<div class="card-header">' +
+            '<div><h3 class="card-title">Kelola Delegasi PLT</h3><p class="card-sub">Delegasi sementara (maks. 7 hari) untuk staf aktif agar dapat membantu Packing &amp; Scan Serah-Terima. Stok Masuk, Opname, dan Kelola Akun tetap khusus Kepala Gudang / Owner.</p></div>' +
+            '<div class="flex gap-2 flex-wrap">' +
+              '<button type="button" class="btn btn-primary btn-sm" id="ak-plt-add">' + UI.icon("shield") + '<span>Buat Delegasi PLT</span></button>' +
+              '<button type="button" class="btn btn-outline btn-sm" id="ak-plt-refresh">' + UI.icon("refresh") + '<span>Muat Ulang</span></button>' +
+            '</div>' +
+          '</div>' +
+          formHtml +
+          (state.pltError
+            ? UI.renderErrorCard("Gagal memuat delegasi PLT", state.pltError)
+            : state.pltLoading
+              ? UI.renderLoading("Memuat daftar delegasi PLT...")
+              : state.pltRows.length === 0
+                ? UI.renderEmpty("Belum ada riwayat delegasi PLT", "Klik Buat Delegasi PLT untuk menunjuk staf sementara.")
+                : '<div class="table-wrap"><table class="data-table">' +
+                    '<thead><tr><th>Penerima PLT</th><th>Cabang</th><th>Periode (WITA)</th><th>Alasan</th><th>Status</th><th>Diberi Oleh</th><th>Aksi</th></tr></thead>' +
+                    '<tbody>' +
+                      state.pltRows.map(function (d, idx) {
+                        const eff = d.status_efektif || d.status;
+                        const canRev = canRevokePltRow(d);
+                        return (
+                          '<tr>' +
+                            '<td><strong>' + UI.escapeHtml(d.penerima_nama || '-') + '</strong></td>' +
+                            '<td>' + UI.escapeHtml(d.cabang || '-') + '</td>' +
+                            '<td class="text-sm">' +
+                              '<div>' + UI.escapeHtml(UI.formatWitaDateTime(d.mulai_at)) + '</div>' +
+                              '<div style="color:var(--slate-600);">s.d. ' + UI.escapeHtml(UI.formatWitaDateTime(d.selesai_at)) + '</div>' +
+                            '</td>' +
+                            '<td class="text-sm">' +
+                              '<div>' + UI.escapeHtml(d.alasan || '-') + '</div>' +
+                              (d.status === "DICABUT" && (d.dicabut_nama || d.alasan_cabut)
+                                ? '<div style="color:#b91c1c;margin-top:2px;">Dicabut' + (d.dicabut_nama ? ' oleh ' + UI.escapeHtml(d.dicabut_nama) : '') + (d.alasan_cabut ? ': ' + UI.escapeHtml(d.alasan_cabut) : '') + '</div>'
+                                : '') +
+                            '</td>' +
+                            '<td>' + renderPltBadge(eff) + '</td>' +
+                            '<td class="text-sm">' + UI.escapeHtml(d.pemberi_nama || '-') + '</td>' +
+                            '<td>' +
+                              (canRev
+                                ? '<button type="button" class="btn btn-outline btn-sm" style="border-color:#fca5a5;color:#b91c1c;" data-ak-plt-revoke="' + idx + '">Cabut</button>'
+                                : '<span class="text-sm" style="color:var(--slate-500);">-</span>') +
+                            '</td>' +
+                          '</tr>'
+                        );
+                      }).join("") +
+                    '</tbody>' +
+                  '</table></div>') +
+          '<p class="form-hint mt-3 mb-0">Menampilkan hingga 100 riwayat delegasi terbaru. Akses PLT otomatis berakhir pada waktu selesai atau segera saat dicabut.</p>' +
+        '</div>'
+      );
+    }
+
+    function bindPltEvents() {
+      const addPlt = document.getElementById("ak-plt-add");
+      if (addPlt) addPlt.addEventListener("click", openPltCreateForm);
+      const refPlt = document.getElementById("ak-plt-refresh");
+      if (refPlt) refPlt.addEventListener("click", loadDelegasiPlt);
+      const pc1 = document.getElementById("ak-plt-cancel");
+      const pc2 = document.getElementById("ak-plt-cancel-2");
+      const prc1 = document.getElementById("ak-plt-revoke-cancel");
+      const prc2 = document.getElementById("ak-plt-revoke-cancel-2");
+      if (pc1) pc1.addEventListener("click", closePltForm);
+      if (pc2) pc2.addEventListener("click", closePltForm);
+      if (prc1) prc1.addEventListener("click", closePltForm);
+      if (prc2) prc2.addEventListener("click", closePltForm);
+
+      const pltForm = document.getElementById("ak-plt-form");
+      if (pltForm) {
+        pltForm.addEventListener("submit", submitPltCreate);
+        const selEl = document.getElementById("ak-plt-penerima");
+        const cabEl = document.getElementById("ak-plt-cabang");
+        const mulEl = document.getElementById("ak-plt-mulai");
+        const selEndEl = document.getElementById("ak-plt-selesai");
+        const alEl = document.getElementById("ak-plt-alasan");
+        if (selEl) {
+          selEl.addEventListener("change", function () {
+            state.pltDraft.penerima_id = selEl.value;
+            const picked = state.rows.find(function (r) { return r.user_id === selEl.value; });
+            if (picked && isOwner && cabEl && picked.cabang) {
+              cabEl.value = picked.cabang;
+              state.pltDraft.cabang = picked.cabang;
+            }
+          });
+        }
+        if (cabEl) cabEl.addEventListener("input", function () { state.pltDraft.cabang = cabEl.value; });
+        if (mulEl) mulEl.addEventListener("change", function () { state.pltDraft.mulai_at = mulEl.value; });
+        if (selEndEl) selEndEl.addEventListener("change", function () { state.pltDraft.selesai_at = selEndEl.value; });
+        if (alEl) alEl.addEventListener("input", function () { state.pltDraft.alasan = alEl.value; });
+        pltForm.querySelectorAll("[data-ak-plt-preset]").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            const hrs = Number(btn.getAttribute("data-ak-plt-preset"));
+            if (!Number.isFinite(hrs) || hrs <= 0) return;
+            const baseIso = mulEl ? parseWitaInputToIso(mulEl.value) : null;
+            const baseMs = baseIso ? new Date(baseIso).getTime() : Date.now();
+            const val = toWitaInputValue(baseMs + hrs * 60 * 60 * 1000);
+            state.pltDraft.selesai_at = val;
+            if (selEndEl) selEndEl.value = val;
+          });
+        });
+      }
+
+      const revForm = document.getElementById("ak-plt-revoke-form");
+      if (revForm) {
+        revForm.addEventListener("submit", submitPltRevoke);
+        const rcInp = document.getElementById("ak-plt-alasan-cabut");
+        if (rcInp) rcInp.addEventListener("input", function () { state.pltDraft.alasan_cabut = rcInp.value; });
+      }
+
+      container.querySelectorAll("[data-ak-plt-revoke]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const row = state.pltRows[Number(btn.getAttribute("data-ak-plt-revoke"))];
+          if (row) openPltRevokeForm(row);
+        });
+      });
+    }
+
     function renderFormCard() {
       if (state.formMode === "create" || state.formMode === "edit") {
         const isCreate = state.formMode === "create";
@@ -565,6 +1044,7 @@
                     "</table></div>") +
             "<p class=\"form-hint mt-3 mb-0\">Kepala Gudang dapat mengelola akun Staf serta mengubah Nomor WA miliknya sendiri.</p>" +
           "</div>" +
+          renderPltSection() +
         "</div>";
 
       const refreshBtn = document.getElementById("ak-refresh");
@@ -643,9 +1123,11 @@
           toggleAktif(state.rows[Number(btn.getAttribute("data-ak-toggle"))]);
         });
       });
+      bindPltEvents();
     }
 
     loadProfiles();
+    if (canManage) loadDelegasiPlt();
   }
 
   if (window.GudangApp && typeof window.GudangApp.registerView === "function") {
